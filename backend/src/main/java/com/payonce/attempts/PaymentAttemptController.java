@@ -26,14 +26,22 @@ public class PaymentAttemptController {
         String payerHash = req != null ? req.payerHash() : null;
         String simMode = req != null ? req.simulateMode() : null;
         var res = attemptService.initiateAttempt(orderId, idempotencyKey, payerHash, simMode);
-        return ResponseEntity.status(res.created() ? HttpStatus.ACCEPTED : HttpStatus.OK)
-                .body(Map.of(
-                        "attemptId", res.attempt().getId(),
-                        "orderId", res.attempt().getOrderId(),
-                        "externalOperationId", res.attempt().getExternalOperationId(),
-                        "attemptStatus", res.attempt().getStatus(),
-                        "orderStatus", res.orderStatus(),
-                        "amountPaise", res.attempt().getAmountPaise()
-                ));
+
+        return switch (res.type()) {
+            case CREATED, REPLAYED -> ResponseEntity.status(res.type() == PaymentAttemptService.OutcomeType.CREATED ? HttpStatus.ACCEPTED : HttpStatus.OK)
+                    .body(Map.of(
+                            "attemptId", res.attempt().getId(),
+                            "orderId", res.attempt().getOrderId(),
+                            "externalOperationId", res.attempt().getExternalOperationId(),
+                            "attemptStatus", res.attempt().getStatus(),
+                            "orderStatus", res.orderStatus(),
+                            "amountPaise", res.attempt().getAmountPaise()
+                    ));
+            case BAD_REQUEST -> ResponseEntity.status(HttpStatus.BAD_REQUEST).body(Map.of("error", res.message()));
+            case NOT_FOUND -> ResponseEntity.status(HttpStatus.NOT_FOUND).body(Map.of("error", res.message()));
+            case UNPROCESSABLE_ENTITY -> ResponseEntity.status(HttpStatus.UNPROCESSABLE_ENTITY).body(Map.of("error", res.message()));
+            case EXPIRED, HELD, CONFLICT -> ResponseEntity.status(HttpStatus.CONFLICT)
+                    .body(Map.of("error", res.message(), "orderStatus", res.orderStatus()));
+        };
     }
 }

@@ -31,6 +31,9 @@ public class PaymentAttemptEntity {
     @Column(name = "simulate_mode", length = 32)
     private String simulateMode;
 
+    @Column(name = "request_hash", length = 64)
+    private String requestHash;
+
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
 
@@ -53,6 +56,8 @@ public class PaymentAttemptEntity {
     public void setExternalOperationId(String externalOperationId) { this.externalOperationId = externalOperationId; }
     public String getSimulateMode() { return simulateMode; }
     public void setSimulateMode(String simulateMode) { this.simulateMode = simulateMode; }
+    public String getRequestHash() { return requestHash; }
+    public void setRequestHash(String requestHash) { this.requestHash = requestHash; }
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }

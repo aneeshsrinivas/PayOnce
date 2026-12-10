@@ -1,15 +1,10 @@
 # PayOnce Independent Functional Verification Report
 
+> **Honesty Policy:** Browser E2E tests are marked `NOT TESTED` until executed in a live browser/Playwright runner. Historical `E6` ([e6_refunds.json](file:///c:/Users/anees/OneDrive/Desktop/PayONCE/results/e6_refunds.json)) is classified as a **mock-processor refund smoke test**; full PayOnce end-to-end automatic refund verification remains pending.
+
 | Test Case | Expected Behavior | Status | Evidence / Notes |
 | :--- | :--- | :--- | :--- |
-| **1. Normal payment** | Order created (`201`), attempt initiated (`202`), status transitions `PENDING` -> `PAID`. | **PASS** | Verified via `e1_improved.py`, `e3_idempotency.py`, and `App.tsx` build. |
-| **2. Repeated payment after success** | Pay button hidden/disabled after `PAID`; backend rejects new attempt with `409`. | **PASS** | `App.tsx` hides Pay button on `PAID`; `PaymentAttemptService` returns `409 Conflict`. |
-| **3. Rapid double-click** | `inFlightRef` + `uq_one_active_attempt_per_order` allow only 1 attempt. | **PASS** | `OrderReliabilityIntegrationTest` + `App.tsx` `inFlightRef`. |
-| **4. Refresh during payment** | `localStorage` recovers `orderId`, polls `GET /v1/orders/{id}`. | **PASS** | Implemented in `App.tsx` `useEffect` mount recovery. |
-| **5. Refresh after payment** | `localStorage` recovers `orderId` and displays `PAID` without creating new order. | **PASS** | Implemented in `App.tsx` `useEffect` mount recovery. |
-| **6. Close and reopen tab** | `localStorage` persists across tab close/reopen. | **PASS** | Implemented in `App.tsx` via `localStorage`. |
-| **7. Backend unavailable** | Displays unknown-outcome message; does not mark `FAILED`. | **PASS** | `App.tsx` catch block preserves `orderId` and shows retryable message. |
-| **8. Backend recovery** | Polling resumes and resolves `PAID`. | **PASS** | `OutboxWorker` + `StatusPollingWorker` + `App.tsx` backoff poller. |
-| **9. Invalid payment amounts** | `< 2000` or `> 200000` paise rejected with `400`. | **PASS** | `OrderReliabilityIntegrationTest.orderAmountBoundariesAndIdempotentReplay`. |
-| **10. Explicit new checkout** | `New Checkout` button clears `localStorage` and resets state. | **PASS** | Implemented in `App.tsx` (`startNewCheckout`). |
-| **11. Merchant interface** | Merchant dashboard with orders, pending >30s warning, alerts. | **NOT IMPLEMENTED** | Deferred to next milestone per staged plan. |
+| **Backend: Order & Attempt Reliability** | Min/max amounts, 3x replay, 8-thread concurrent creation, `HOLD` persistence, expiry, `422` conflict. | **PASS** | `OrderReliabilityIntegrationTest` + `PaymentAttemptPatch01IntegrationTest` (`payonce_test`). |
+| **Backend: Reconciliation & Refunds** | 15m `NEEDS_RECONCILIATION`, 60m alert deduplication, idempotent refund creation. | **PASS** | `ReconciliationAndRefundIntegrationTest` (`payonce_test`). |
+| **Browser E2E (Cases 1–10)** | Normal pay, post-PAID block, double-click, refresh recovery, `NEEDS_RECONCILIATION` polling, outage recovery. | **NOT TESTED** | Code fixed in `App.tsx` (`npm run build` passed), but automated Playwright browser suite not yet executed. |
+| **11. Merchant interface** | Merchant dashboard with orders, pending >30s warning, alerts. | **NOT IMPLEMENTED** | Deferred to next milestone. |

@@ -5,19 +5,26 @@ import com.payonce.orders.OrderEntity;
 import com.payonce.orders.OrderRepository;
 import com.payonce.outbox.OutboxTaskEntity;
 import com.payonce.outbox.OutboxTaskRepository;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class PaymentAttemptService {
 
-    private static final Set<String> UNRESOLVED = Set.of("INITIATED", "SUBMITTING", "PENDING", "UNKNOWN");
+    public enum OutcomeType {
+        CREATED, REPLAYED, NOT_FOUND, BAD_REQUEST, UNPROCESSABLE_ENTITY, EXPIRED, HELD, CONFLICT
+    }
+
+    public record AttemptOutcome(OutcomeType type, PaymentAttemptEntity attempt, String orderStatus, String message) {}
+
+    private static final Set<String> ELIGIBLE_ORDER_STATES = Set.of("CREATED", "FAILED");
     private final OrderRepository orderRepository;
     private final PaymentAttemptRepository attemptRepository;
     private final OutboxTaskRepository outboxRepository;
@@ -35,41 +42,65 @@ public class PaymentAttemptService {
     }
 
     @Transactional
-    public AttemptResult initiateAttempt(UUID orderId, String idempotencyKey, String payerHash, String simulateMode) {
-        OrderEntity order = orderRepository.findByIdForUpdate(orderId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Order not found"));
+    public AttemptOutcome initiateAttempt(UUID orderId, String idempotencyKey, String payerHash, String simulateMode) {
+        if (idempotencyKey == null || idempotencyKey.isBlank() || idempotencyKey.length() > 128) {
+            return new AttemptOutcome(OutcomeType.BAD_REQUEST, null, null, "Valid Idempotency-Key header (1..128 chars) is required");
+        }
 
-        if (idempotencyKey != null) {
-            Optional<PaymentAttemptEntity> byKey = attemptRepository.findByOrderIdAndIdempotencyKey(orderId, idempotencyKey);
-            if (byKey.isPresent()) {
-                return new AttemptResult(byKey.get(), order.getStatus(), false);
+        Optional<OrderEntity> optOrder = orderRepository.findByIdForUpdate(orderId);
+        if (optOrder.isEmpty()) {
+            return new AttemptOutcome(OutcomeType.NOT_FOUND, null, null, "Order not found");
+        }
+        OrderEntity order = optOrder.get();
+        String normMode = simulateMode != null ? simulateMode : "SUCCESS";
+        String reqHash = sha256(orderId + ":" + (payerHash != null ? payerHash : "") + ":" + normMode);
+
+        // Idempotent replay check with canonical request fingerprint
+        Optional<PaymentAttemptEntity> byKey = attemptRepository.findByOrderIdAndIdempotencyKey(orderId, idempotencyKey);
+        if (byKey.isPresent()) {
+            PaymentAttemptEntity existing = byKey.get();
+            if (existing.getRequestHash() != null && !existing.getRequestHash().equals(reqHash)) {
+                return new AttemptOutcome(OutcomeType.UNPROCESSABLE_ENTITY, null, order.getStatus(),
+                        "Idempotency-Key reused with different payload");
             }
+            return new AttemptOutcome(OutcomeType.REPLAYED, existing, order.getStatus(), "Existing attempt returned");
         }
 
         Instant now = Instant.now();
-        if (order.getExpiresAt().isBefore(now) && "CREATED".equals(order.getStatus())) {
-            order.setStatus("EXPIRED");
-            order.setUpdatedAt(now);
-            orderRepository.save(order);
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Order checkout expired");
+
+        // Enforce 15-minute checkout expiry for EVERY new initiation and retry (CREATED, FAILED, HELD)
+        if (order.getExpiresAt().isBefore(now)) {
+            if ("CREATED".equals(order.getStatus()) || "FAILED".equals(order.getStatus())) {
+                order.setStatus("EXPIRED");
+                order.setUpdatedAt(now);
+                orderRepository.save(order);
+            } else if ("PENDING".equals(order.getStatus())) {
+                order.setStatus("NEEDS_RECONCILIATION");
+                order.setUpdatedAt(now);
+                orderRepository.save(order);
+            }
+            return new AttemptOutcome(OutcomeType.EXPIRED, null, order.getStatus(), "Order checkout expired");
         }
 
-        if (Set.of("PAID", "CANCELLED", "EXPIRED", "HELD", "NEEDS_RECONCILIATION").contains(order.getStatus())) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Order cannot accept new attempt in state: " + order.getStatus());
+        if (!ELIGIBLE_ORDER_STATES.contains(order.getStatus())) {
+            return new AttemptOutcome(OutcomeType.CONFLICT, null, order.getStatus(),
+                    "Order cannot accept new attempt in state: " + order.getStatus());
         }
 
+        // Strict retry guard: only allow if no prior attempt OR previous attempt definitively FAILED
         Optional<PaymentAttemptEntity> latest = attemptRepository.findTopByOrderIdOrderByCreatedAtDesc(orderId);
-        if (latest.isPresent() && UNRESOLVED.contains(latest.get().getStatus())) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Active unresolved attempt already exists: " + latest.get().getId());
+        if (latest.isPresent() && !"FAILED".equals(latest.get().getStatus())) {
+            return new AttemptOutcome(OutcomeType.CONFLICT, latest.get(), order.getStatus(),
+                    "Previous attempt is not definitively FAILED: " + latest.get().getStatus());
         }
 
+        // Pre-payment fraud screening (commit HELD durably without throwing inside @Transactional)
         var fraud = fraudScreeningService.screen(order.getStallId(), order.getAmountPaise(), payerHash);
         if (fraud.decision() == FraudScreeningService.Decision.HOLD) {
             order.setStatus("HELD");
             order.setUpdatedAt(now);
             orderRepository.save(order);
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Order held for review: " + fraud.reason());
+            return new AttemptOutcome(OutcomeType.HELD, null, "HELD", "Order held for review: " + fraud.reason());
         }
 
         UUID attemptId = UUID.randomUUID();
@@ -81,7 +112,8 @@ public class PaymentAttemptService {
         attempt.setAmountPaise(order.getAmountPaise());
         attempt.setIdempotencyKey(idempotencyKey);
         attempt.setExternalOperationId(opId);
-        attempt.setSimulateMode(simulateMode != null ? simulateMode : "SUCCESS");
+        attempt.setSimulateMode(normMode);
+        attempt.setRequestHash(reqHash);
         attempt.setCreatedAt(now);
         attempt.setUpdatedAt(now);
         attemptRepository.save(attempt);
@@ -102,8 +134,15 @@ public class PaymentAttemptService {
         order.setUpdatedAt(now);
         orderRepository.save(order);
 
-        return new AttemptResult(attempt, order.getStatus(), true);
+        return new AttemptOutcome(OutcomeType.CREATED, attempt, "PENDING", "Attempt initiated");
     }
 
-    public record AttemptResult(PaymentAttemptEntity attempt, String orderStatus, boolean created) {}
+    private static String sha256(String input) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            return HexFormat.of().formatHex(md.digest(input.getBytes(StandardCharsets.UTF_8)));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
 }

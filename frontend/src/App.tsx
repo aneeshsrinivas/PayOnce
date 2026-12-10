@@ -2,10 +2,13 @@ import { useEffect, useRef, useState } from "react";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8080";
 const STORAGE_KEY = "payonce_active_checkout";
+const PAY_ALLOWED_STATES = new Set(["CREATED", "FAILED"]);
+const POLL_STATES = new Set(["PENDING", "NEEDS_RECONCILIATION"]);
 
 interface StoredCheckout {
-  orderId: string;
-  idempotencyKey: string;
+  orderIdempotencyKey: string;
+  orderId: string | null;
+  attemptIdempotencyKey: string | null;
   amountPaise: number;
 }
 
@@ -14,9 +17,11 @@ export function App() {
   const [orderId, setOrderId] = useState<string | null>(null);
   const [orderStatus, setOrderStatus] = useState<string | null>(null);
   const [amountPaise, setAmountPaise] = useState<number>(10000);
+  const [recovering, setRecovering] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const inFlightRef = useRef<boolean>(false);
+  const checkoutEpochRef = useRef<number>(0);
 
   useEffect(() => {
     fetch(`${API_BASE}/v1/health`)
@@ -25,83 +30,123 @@ export function App() {
       .catch(() => setBackendStatus("unreachable"));
   }, []);
 
-  // Recover checkout across page refreshes / tab reopen
+  // Recover checkout across page refreshes / tab reopen (even if orderId was not yet saved)
   useEffect(() => {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return;
+    const epoch = checkoutEpochRef.current;
     try {
       const saved: StoredCheckout = JSON.parse(raw);
+      setAmountPaise(saved.amountPaise || 10000);
       if (saved.orderId) {
         setOrderId(saved.orderId);
-        setAmountPaise(saved.amountPaise || 10000);
+        setRecovering(true);
         fetch(`${API_BASE}/v1/orders/${saved.orderId}`)
           .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
-          .then((d) => setOrderStatus(d.status))
-          .catch(() => setErrorMsg("Backend unavailable while recovering checkout. Please wait."));
+          .then((d) => {
+            if (checkoutEpochRef.current !== epoch) return;
+            setOrderStatus(d.status);
+            setRecovering(false);
+          })
+          .catch(() => {
+            if (checkoutEpochRef.current !== epoch) return;
+            setOrderStatus("PENDING"); // Trigger recovery polling loop
+            setRecovering(false);
+            setErrorMsg("Backend unavailable while recovering checkout; retrying...");
+          });
       }
     } catch {
       localStorage.removeItem(STORAGE_KEY);
     }
   }, []);
 
-  // Exponential backoff polling while PENDING
+  // Exponential backoff polling (2s, 4s, 8s, 16s, max 30s + bounded jitter) for PENDING & NEEDS_RECONCILIATION
   useEffect(() => {
-    if (!orderId || orderStatus !== "PENDING") return;
+    if (!orderId || !orderStatus || !POLL_STATES.has(orderStatus)) return;
+    const epoch = checkoutEpochRef.current;
     const delays = [2000, 4000, 8000, 16000, 30000];
     let attempt = 0;
-    let timer: number;
+    let timer: number | undefined;
+    let cancelled = false;
 
     const poll = () => {
+      if (cancelled || checkoutEpochRef.current !== epoch) return;
       fetch(`${API_BASE}/v1/orders/${orderId}`)
         .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
         .then((d) => {
+          if (cancelled || checkoutEpochRef.current !== epoch) return;
           setErrorMsg(null);
           setOrderStatus(d.status);
-          if (d.status === "PENDING") {
-            const delay = delays[Math.min(attempt++, delays.length - 1)] + Math.floor(Math.random() * 500);
+          if (POLL_STATES.has(d.status)) {
+            const base = delays[Math.min(attempt++, delays.length - 1)];
+            const jitter = Math.floor(Math.random() * 500);
+            const delay = Math.min(30000, base + jitter);
             timer = window.setTimeout(poll, delay);
           }
         })
         .catch(() => {
+          if (cancelled || checkoutEpochRef.current !== epoch) return;
           setErrorMsg("Backend temporarily unreachable; still checking...");
           timer = window.setTimeout(poll, 4000);
         });
     };
     timer = window.setTimeout(poll, delays[0]);
-    return () => window.clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
   }, [orderId, orderStatus]);
 
   const createAndPay = async () => {
-    if (inFlightRef.current || orderStatus === "PAID" || orderStatus === "PENDING") return;
+    if (inFlightRef.current || recovering) return;
+    if (orderStatus && !PAY_ALLOWED_STATES.has(orderStatus)) return;
     inFlightRef.current = true;
     setBusy(true);
     setErrorMsg(null);
+    const epoch = checkoutEpochRef.current;
+
     try {
-      let currentOrderId = orderId;
-      if (!currentOrderId) {
-        const ordKey = crypto.randomUUID();
+      const raw = localStorage.getItem(STORAGE_KEY);
+      let stored: StoredCheckout = raw
+        ? JSON.parse(raw)
+        : { orderIdempotencyKey: crypto.randomUUID(), orderId: null, attemptIdempotencyKey: null, amountPaise };
+
+      // Persist orderIdempotencyKey BEFORE sending POST /v1/orders (DEF-005)
+      if (!raw) {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+      }
+
+      if (!stored.orderId) {
         const ordRes = await fetch(`${API_BASE}/v1/orders`, {
           method: "POST",
-          headers: { "Content-Type": "application/json", "Idempotency-Key": ordKey },
-          body: JSON.stringify({ stallId: "stall-demo", amountPaise }),
+          headers: { "Content-Type": "application/json", "Idempotency-Key": stored.orderIdempotencyKey },
+          body: JSON.stringify({ stallId: "stall-demo", amountPaise: stored.amountPaise }),
         });
         if (!ordRes.ok) throw new Error(`Order creation failed: ${ordRes.status}`);
         const ord = await ordRes.json();
-        currentOrderId = ord.orderId;
-        setOrderId(currentOrderId);
+        if (checkoutEpochRef.current !== epoch) return;
+        stored.orderId = ord.orderId;
+        setOrderId(ord.orderId);
         setOrderStatus(ord.status);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({ orderId: currentOrderId, idempotencyKey: ordKey, amountPaise }));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
       }
 
-      const attRes = await fetch(`${API_BASE}/v1/orders/${currentOrderId}/attempts`, {
+      // Persist attemptIdempotencyKey BEFORE sending POST /attempts (DEF-006)
+      if (!stored.attemptIdempotencyKey || orderStatus === "FAILED") {
+        stored.attemptIdempotencyKey = crypto.randomUUID();
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+      }
+
+      const attRes = await fetch(`${API_BASE}/v1/orders/${stored.orderId}/attempts`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
+        headers: { "Content-Type": "application/json", "Idempotency-Key": stored.attemptIdempotencyKey },
         body: JSON.stringify({ simulateMode: "SUCCESS" }),
       });
       if (!attRes.ok && attRes.status !== 409) {
         throw new Error(`Payment initiation failed: ${attRes.status}`);
       }
       const att = await attRes.json();
+      if (checkoutEpochRef.current !== epoch) return;
       if (att.orderStatus) setOrderStatus(att.orderStatus);
     } catch {
       setErrorMsg("Unable to reach backend. Payment outcome is unknown; please wait or refresh.");
@@ -112,15 +157,17 @@ export function App() {
   };
 
   const startNewCheckout = () => {
+    checkoutEpochRef.current += 1;
     localStorage.removeItem(STORAGE_KEY);
     setOrderId(null);
     setOrderStatus(null);
     setErrorMsg(null);
+    setRecovering(false);
   };
 
-  const isPending = orderStatus === "PENDING";
-  const isPaid = orderStatus === "PAID";
-  const isTerminal = isPaid || orderStatus === "EXPIRED" || orderStatus === "NEEDS_RECONCILIATION";
+  const canPay = !recovering && !busy && (!orderId || (orderStatus !== null && PAY_ALLOWED_STATES.has(orderStatus)));
+  const isUnresolved = orderStatus !== null && POLL_STATES.has(orderStatus);
+  const canStartNew = orderStatus === "PAID" || orderStatus === "EXPIRED" || orderStatus === "CANCELLED";
 
   return (
     <main style={{ fontFamily: "system-ui, sans-serif", maxWidth: 480, margin: "2rem auto", padding: "1rem" }}>
@@ -131,15 +178,15 @@ export function App() {
       <p>Amount: <strong>INR {(amountPaise / 100).toFixed(2)}</strong></p>
       {orderId && <p>Order ID: <code data-testid="order-id">{orderId}</code></p>}
       {orderStatus && <p>Status: <strong data-testid="order-status">{orderStatus}</strong></p>}
-      {isPending && <p style={{ color: "#b45309" }}>Checking your payment. Please do not pay again.</p>}
+      {isUnresolved && <p style={{ color: "#b45309" }}>Checking your payment. Please do not pay again.</p>}
       {errorMsg && <p style={{ color: "#b91c1c" }}>{errorMsg}</p>}
       <div style={{ display: "flex", gap: "0.75rem", marginTop: "1rem" }}>
-        {!isPaid && (
-          <button onClick={createAndPay} disabled={busy || isPending || isPaid} data-testid="pay-button">
-            {isPending ? "Checking payment..." : orderStatus === "FAILED" ? "Retry Payment (Sandbox)" : "Pay Now (Sandbox)"}
+        {orderStatus !== "PAID" && (
+          <button onClick={createAndPay} disabled={!canPay} data-testid="pay-button">
+            {isUnresolved ? "Checking payment..." : orderStatus === "FAILED" ? "Retry Payment (Sandbox)" : "Pay Now (Sandbox)"}
           </button>
         )}
-        {isTerminal && (
+        {canStartNew && (
           <button onClick={startNewCheckout} data-testid="new-checkout-button">
             New Checkout
           </button>
