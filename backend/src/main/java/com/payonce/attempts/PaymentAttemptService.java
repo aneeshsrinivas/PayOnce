@@ -53,13 +53,18 @@ public class PaymentAttemptService {
         }
         OrderEntity order = optOrder.get();
         String normMode = simulateMode != null ? simulateMode : "SUCCESS";
-        String reqHash = sha256(orderId + ":" + (payerHash != null ? payerHash : "") + ":" + normMode);
+        if (!Set.of("SUCCESS", "DROP", "FAILURE", "PENDING", "UNAVAILABLE").contains(normMode)) {
+            return new AttemptOutcome(OutcomeType.BAD_REQUEST, null, order.getStatus(), "Unsupported simulation mode");
+        }
+        String payer = payerHash != null ? payerHash : "";
+        String legacyHash = sha256(orderId + ":" + payer + ":" + normMode);
+        String reqHash = sha256("v2:" + orderId + ":" + payer.length() + ":" + payer + ":" + normMode);
 
         // Idempotent replay check with canonical request fingerprint
         Optional<PaymentAttemptEntity> byKey = attemptRepository.findByOrderIdAndIdempotencyKey(orderId, idempotencyKey);
         if (byKey.isPresent()) {
             PaymentAttemptEntity existing = byKey.get();
-            if (existing.getRequestHash() != null && !existing.getRequestHash().equals(reqHash)) {
+            if (existing.getRequestHash() == null || (!existing.getRequestHash().equals(reqHash) && !existing.getRequestHash().equals(legacyHash))) {
                 return new AttemptOutcome(OutcomeType.UNPROCESSABLE_ENTITY, null, order.getStatus(),
                         "Idempotency-Key reused with different payload");
             }
