@@ -95,9 +95,20 @@ public class TransitionEngine {
         if (obs.amountPaise() != order.getAmountPaise() || !"INR".equalsIgnoreCase(obs.currency())) {
             return new ObservationResult(ObservationOutcome.REJECTED_EVIDENCE, order.getStatus(), attempt.getStatus(), "Amount or currency mismatch");
         }
-        if (obs.externalOperationId() != null && attempt.getExternalOperationId() != null
-                && !obs.externalOperationId().equals(attempt.getExternalOperationId())) {
-            return new ObservationResult(ObservationOutcome.REJECTED_EVIDENCE, order.getStatus(), attempt.getStatus(), "External operation ID mismatch");
+        if (obs.provider() == null || obs.provider().isBlank()) {
+            return new ObservationResult(ObservationOutcome.REJECTED_EVIDENCE, order.getStatus(), attempt.getStatus(), "Provider missing");
+        }
+        if (obs.externalOperationId() == null || obs.externalOperationId().isBlank()
+                || (attempt.getExternalOperationId() != null && !obs.externalOperationId().equals(attempt.getExternalOperationId()))) {
+            return new ObservationResult(ObservationOutcome.REJECTED_EVIDENCE, order.getStatus(), attempt.getStatus(), "External operation ID missing or mismatch");
+        }
+        if (obs.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED
+                && (obs.processorRef() == null || obs.processorRef().isBlank())) {
+            return new ObservationResult(ObservationOutcome.REJECTED_EVIDENCE, order.getStatus(), attempt.getStatus(), "Missing processor reference on SUCCEEDED");
+        }
+        if (attempt.getProcessorRef() != null && obs.processorRef() != null
+                && !attempt.getProcessorRef().equals(obs.processorRef())) {
+            return new ObservationResult(ObservationOutcome.REJECTED_EVIDENCE, order.getStatus(), attempt.getStatus(), "Inconsistent processor reference");
         }
 
         Instant now = Instant.now();

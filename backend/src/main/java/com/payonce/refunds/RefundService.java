@@ -4,7 +4,6 @@ import com.payonce.outbox.OutboxTaskEntity;
 import com.payonce.outbox.OutboxTaskRepository;
 import java.time.Instant;
 import java.util.UUID;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;

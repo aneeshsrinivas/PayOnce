@@ -15,6 +15,10 @@ import org.springframework.stereotype.Component;
 @Component
 public class OutboxWorker {
 
+    public record ClaimedTask(UUID taskId, UUID aggregateId, long fencingToken, int retryCount) {}
+
+    private static final int MAX_RETRIES = 10;
+    private static final int[] BACKOFF_SECONDS = {2, 4, 8, 16, 30};
     private final JdbcTemplate jdbcTemplate;
     private final PaymentAttemptRepository attemptRepository;
     private final PaymentProcessor processor;
@@ -34,7 +38,14 @@ public class OutboxWorker {
 
     @Scheduled(fixedDelay = 1000)
     public void processOutbox() {
-        List<UUID> claimed = jdbcTemplate.queryForList("""
+        List<ClaimedTask> claimed = claimDueTasks(workerId, 10);
+        for (ClaimedTask task : claimed) {
+            processClaimedTask(task, workerId);
+        }
+    }
+
+    public List<ClaimedTask> claimDueTasks(String ownerId, int limit) {
+        return jdbcTemplate.query("""
                 WITH cte AS (
                     SELECT id FROM outbox_tasks
                     WHERE status = 'PENDING'
@@ -42,35 +53,50 @@ public class OutboxWorker {
                       AND next_retry_at <= NOW()
                       AND (locked_until IS NULL OR locked_until < NOW())
                     ORDER BY created_at
-                    LIMIT 10
+                    LIMIT ?
                     FOR UPDATE SKIP LOCKED
                 )
                 UPDATE outbox_tasks t
-                SET locked_by = ?, locked_until = NOW() + INTERVAL '30 seconds', updated_at = NOW()
+                SET locked_by = ?,
+                    locked_until = NOW() + INTERVAL '30 seconds',
+                    fencing_token = t.fencing_token + 1,
+                    updated_at = NOW()
                 FROM cte WHERE t.id = cte.id
-                RETURNING t.aggregate_id
-                """, UUID.class, workerId);
-
-        for (UUID attemptId : claimed) {
-            processAttempt(attemptId);
-        }
+                RETURNING t.id, t.aggregate_id, t.fencing_token, t.retry_count
+                """,
+                (rs, rowNum) -> new ClaimedTask(
+                        UUID.fromString(rs.getString("id")),
+                        UUID.fromString(rs.getString("aggregate_id")),
+                        rs.getLong("fencing_token"),
+                        rs.getInt("retry_count")),
+                limit, ownerId);
     }
 
-    private void processAttempt(UUID attemptId) {
-        PaymentAttemptEntity attempt = attemptRepository.findById(attemptId).orElse(null);
+    public void processClaimedTask(ClaimedTask task, String ownerId) {
+        PaymentAttemptEntity attempt = attemptRepository.findById(task.aggregateId()).orElse(null);
         if (attempt == null) {
             return;
         }
+
+        // Durable submission-started marker: only submit if submission_started_at IS NULL
+        int marked = jdbcTemplate.update("""
+                UPDATE payment_attempts
+                SET submission_started_at = NOW(), status = 'SUBMITTING', updated_at = NOW()
+                WHERE id = ? AND status = 'INITIATED' AND submission_started_at IS NULL
+                """, attempt.getId());
+
         PaymentProcessor.ProcessorResponse resp;
-        if ("INITIATED".equals(attempt.getStatus())) {
-            resp = processor.submitPayment(
-                    attempt.getId(),
-                    attempt.getOrderId(),
-                    attempt.getAmountPaise(),
-                    attempt.getExternalOperationId(),
-                    attempt.getSimulateMode());
+        if (marked == 1) {
+            resp = processor.submitPayment(attempt.getId(), attempt.getOrderId(), attempt.getAmountPaise(),
+                    attempt.getExternalOperationId(), attempt.getSimulateMode());
         } else {
             resp = processor.retrievePaymentStatus(attempt.getId());
+            if (resp.status() == PaymentProcessor.NormalizedStatus.UNKNOWN
+                    && "HTTP_404".equals(resp.rawDetail())
+                    && processor.capabilities().contains(PaymentProcessor.Capability.IDEMPOTENT_SUBMIT)) {
+                resp = processor.submitPayment(attempt.getId(), attempt.getOrderId(), attempt.getAmountPaise(),
+                        attempt.getExternalOperationId(), attempt.getSimulateMode());
+            }
         }
 
         PaymentObservation obs = new PaymentObservation(
@@ -85,27 +111,58 @@ public class OutboxWorker {
                 PaymentObservation.ObservationSource.PAYMENT_SUBMISSION,
                 null,
                 Instant.now(),
-                workerId
+                ownerId + ":fence=" + task.fencingToken()
         );
-        transitionEngine.applyPaymentObservation(obs);
+        var result = transitionEngine.applyPaymentObservation(obs);
 
-        if (resp.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED
-                || resp.status() == PaymentProcessor.NormalizedStatus.FAILED) {
-            jdbcTemplate.update("""
-                    UPDATE outbox_tasks
-                    SET status = 'COMPLETED', locked_by = NULL, locked_until = NULL, updated_at = NOW()
-                    WHERE aggregate_id = ?
-                    """, attemptId);
+        boolean terminal = (resp.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED
+                || resp.status() == PaymentProcessor.NormalizedStatus.FAILED)
+                && result.outcome() != TransitionEngine.ObservationOutcome.REJECTED_EVIDENCE;
+
+        if (terminal) {
+            completeTaskFenced(task.taskId(), ownerId, task.fencingToken());
+        } else if (task.retryCount() + 1 >= MAX_RETRIES) {
+            escalateTaskFenced(task.taskId(), ownerId, task.fencingToken(), attempt.getOrderId(), result.detail());
         } else {
+            int backoff = BACKOFF_SECONDS[Math.min(task.retryCount(), BACKOFF_SECONDS.length - 1)];
+            rescheduleTaskFenced(task.taskId(), ownerId, task.fencingToken(), backoff, resp.rawDetail());
+        }
+    }
+
+    public int completeTaskFenced(UUID taskId, String ownerId, long fencingToken) {
+        return jdbcTemplate.update("""
+                UPDATE outbox_tasks
+                SET status = 'COMPLETED', locked_by = NULL, locked_until = NULL, updated_at = NOW()
+                WHERE id = ? AND locked_by = ? AND fencing_token = ?
+                """, taskId, ownerId, fencingToken);
+    }
+
+    public int rescheduleTaskFenced(UUID taskId, String ownerId, long fencingToken, int backoffSec, String lastError) {
+        String err = lastError != null ? lastError.substring(0, Math.min(120, lastError.length())) : "UNRESOLVED";
+        return jdbcTemplate.update("""
+                UPDATE outbox_tasks
+                SET retry_count = retry_count + 1,
+                    next_retry_at = NOW() + (? * INTERVAL '1 second'),
+                    last_error = ?,
+                    locked_by = NULL,
+                    locked_until = NULL,
+                    updated_at = NOW()
+                WHERE id = ? AND locked_by = ? AND fencing_token = ?
+                """, backoffSec, err, taskId, ownerId, fencingToken);
+    }
+
+    private void escalateTaskFenced(UUID taskId, String ownerId, long fencingToken, UUID orderId, String detail) {
+        int updated = jdbcTemplate.update("""
+                UPDATE outbox_tasks
+                SET status = 'ESCALATED', last_error = ?, locked_by = NULL, locked_until = NULL, updated_at = NOW()
+                WHERE id = ? AND locked_by = ? AND fencing_token = ?
+                """, detail, taskId, ownerId, fencingToken);
+        if (updated == 1) {
             jdbcTemplate.update("""
-                    UPDATE outbox_tasks
-                    SET retry_count = retry_count + 1,
-                        next_retry_at = NOW() + INTERVAL '2 seconds',
-                        locked_by = NULL,
-                        locked_until = NULL,
-                        updated_at = NOW()
-                    WHERE aggregate_id = ? AND locked_by = ?
-                    """, attemptId, workerId);
+                    INSERT INTO reconciliation_alerts (id, order_id, alert_type, severity, reason, status)
+                    VALUES (?, ?, 'OUTBOX_RETRY_EXHAUSTED', 'HIGH', 'Outbox retries exhausted; manual/reconciliation check required', 'OPEN')
+                    ON CONFLICT (order_id, alert_type) DO UPDATE SET last_checked_at = NOW()
+                    """, UUID.randomUUID(), orderId);
         }
     }
 }
