@@ -42,8 +42,14 @@ public class StatusPollingWorker {
         }
     }
 
+    public record ClaimedPoll(UUID attemptId, long pollFencingToken) {}
+
     public List<UUID> claimDueAttempts(String ownerId, int limit) {
-        return jdbcTemplate.queryForList("""
+        return claimDueAttemptsFenced(ownerId, limit).stream().map(ClaimedPoll::attemptId).toList();
+    }
+
+    public List<ClaimedPoll> claimDueAttemptsFenced(String ownerId, int limit) {
+        return jdbcTemplate.query("""
                 WITH cte AS (
                     SELECT id FROM payment_attempts
                     WHERE status IN ('PENDING', 'UNKNOWN')
@@ -54,10 +60,14 @@ public class StatusPollingWorker {
                     FOR UPDATE SKIP LOCKED
                 )
                 UPDATE payment_attempts pa
-                SET poll_locked_by = ?, poll_locked_until = NOW() + INTERVAL '15 seconds', updated_at = NOW()
+                SET poll_locked_by = ?,
+                    poll_locked_until = NOW() + INTERVAL '15 seconds',
+                    poll_fencing_token = poll_fencing_token + 1,
+                    updated_at = NOW()
                 FROM cte WHERE pa.id = cte.id
-                RETURNING pa.id
-                """, UUID.class, limit, ownerId);
+                RETURNING pa.id, pa.poll_fencing_token
+                """, (rs, i) -> new ClaimedPoll(UUID.fromString(rs.getString("id")), rs.getLong("poll_fencing_token")),
+                limit, ownerId);
     }
 
     public void pollSingle(UUID attemptId, String ownerId) {
@@ -84,10 +94,11 @@ public class StatusPollingWorker {
 
         if ((resp.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED
                 || resp.status() == PaymentProcessor.NormalizedStatus.FAILED)
-                && result.outcome() != TransitionEngine.ObservationOutcome.REJECTED_EVIDENCE) {
+                && result.outcome() != TransitionEngine.ObservationOutcome.REJECTED_EVIDENCE
+                && result.outcome() != TransitionEngine.ObservationOutcome.STALE_IGNORED) {
             jdbcTemplate.update(
-                    "UPDATE payment_attempts SET poll_locked_by = NULL, poll_locked_until = NULL WHERE id = ? AND poll_locked_by = ?",
-                    attemptId, ownerId);
+                    "UPDATE payment_attempts SET poll_locked_by = NULL, poll_locked_until = NULL WHERE id = ? AND poll_locked_by = ? AND poll_fencing_token = ?",
+                    attemptId, ownerId, attempt.getPollFencingToken());
         } else {
             int count = jdbcTemplate.queryForObject(
                     "SELECT poll_count FROM payment_attempts WHERE id = ?", Integer.class, attemptId);
@@ -101,8 +112,8 @@ public class StatusPollingWorker {
                         poll_locked_by = NULL,
                         poll_locked_until = NULL,
                         updated_at = NOW()
-                    WHERE id = ? AND poll_locked_by = ?
-                    """, baseSec, boundedJitterMs, attemptId, ownerId);
+                    WHERE id = ? AND poll_locked_by = ? AND poll_fencing_token = ?
+                    """, baseSec, boundedJitterMs, attemptId, ownerId, attempt.getPollFencingToken());
         }
     }
 }

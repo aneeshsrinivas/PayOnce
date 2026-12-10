@@ -36,8 +36,16 @@ public class WebhookService {
         if (eventId.isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing eventId");
         }
-        String provider = json.path("provider").asText("MOCK");
-        UUID paymentId = UUID.fromString(json.path("paymentId").asText());
+        String provider = json.path("provider").asText("");
+        if (provider.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing provider");
+        }
+        UUID paymentId;
+        try {
+            paymentId = UUID.fromString(json.path("paymentId").asText(""));
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid paymentId");
+        }
         String statusRaw = json.path("status").asText();
 
         if (!json.has("amountPaise") || !json.has("currency") || json.path("currency").asText("").isBlank()) {

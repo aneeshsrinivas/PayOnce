@@ -23,17 +23,20 @@ public class OutboxWorker {
     private final PaymentAttemptRepository attemptRepository;
     private final PaymentProcessor processor;
     private final TransitionEngine transitionEngine;
+    private final org.springframework.transaction.support.TransactionTemplate txTemplate;
     private final String workerId = "worker-" + UUID.randomUUID().toString().substring(0, 8);
 
     public OutboxWorker(
             JdbcTemplate jdbcTemplate,
             PaymentAttemptRepository attemptRepository,
             PaymentProcessor processor,
-            TransitionEngine transitionEngine) {
+            TransitionEngine transitionEngine,
+            org.springframework.transaction.PlatformTransactionManager txManager) {
         this.jdbcTemplate = jdbcTemplate;
         this.attemptRepository = attemptRepository;
         this.processor = processor;
         this.transitionEngine = transitionEngine;
+        this.txTemplate = new org.springframework.transaction.support.TransactionTemplate(txManager);
     }
 
     @Scheduled(fixedDelay = 1000)
@@ -78,12 +81,22 @@ public class OutboxWorker {
             return;
         }
 
-        // Durable submission-started marker: only submit if submission_started_at IS NULL
+        // Durable submission-started marker: fenced by outbox task ownership & lease
         int marked = jdbcTemplate.update("""
-                UPDATE payment_attempts
+                UPDATE payment_attempts pa
                 SET submission_started_at = NOW(), status = 'SUBMITTING', updated_at = NOW()
-                WHERE id = ? AND status = 'INITIATED' AND submission_started_at IS NULL
-                """, attempt.getId());
+                WHERE pa.id = ? AND pa.status = 'INITIATED' AND pa.submission_started_at IS NULL
+                  AND EXISTS (
+                      SELECT 1 FROM outbox_tasks ot
+                      WHERE ot.id = ? AND ot.aggregate_id = pa.id
+                        AND ot.locked_by = ? AND ot.fencing_token = ?
+                        AND ot.locked_until > NOW() AND ot.status = 'PENDING'
+                  )
+                """, attempt.getId(), task.taskId(), ownerId, task.fencingToken());
+
+        if (marked == 0 && attempt.getSubmissionStartedAt() == null) {
+            return; // Lost ownership before submission started; do not call processor
+        }
 
         PaymentProcessor.ProcessorResponse resp;
         if (marked == 1) {
@@ -93,6 +106,8 @@ public class OutboxWorker {
             resp = processor.retrievePaymentStatus(attempt.getId());
             if (resp.status() == PaymentProcessor.NormalizedStatus.UNKNOWN
                     && "HTTP_404".equals(resp.rawDetail())
+                    && !"SUCCEEDED".equals(attempt.getStatus())
+                    && !"FAILED".equals(attempt.getStatus())
                     && processor.capabilities().contains(PaymentProcessor.Capability.IDEMPOTENT_SUBMIT)) {
                 resp = processor.submitPayment(attempt.getId(), attempt.getOrderId(), attempt.getAmountPaise(),
                         attempt.getExternalOperationId(), attempt.getSimulateMode());
@@ -117,7 +132,8 @@ public class OutboxWorker {
 
         boolean terminal = (resp.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED
                 || resp.status() == PaymentProcessor.NormalizedStatus.FAILED)
-                && result.outcome() != TransitionEngine.ObservationOutcome.REJECTED_EVIDENCE;
+                && result.outcome() != TransitionEngine.ObservationOutcome.REJECTED_EVIDENCE
+                && result.outcome() != TransitionEngine.ObservationOutcome.STALE_IGNORED;
 
         if (terminal) {
             completeTaskFenced(task.taskId(), ownerId, task.fencingToken());
@@ -151,18 +167,20 @@ public class OutboxWorker {
                 """, backoffSec, err, taskId, ownerId, fencingToken);
     }
 
-    private void escalateTaskFenced(UUID taskId, String ownerId, long fencingToken, UUID orderId, String detail) {
-        int updated = jdbcTemplate.update("""
-                UPDATE outbox_tasks
-                SET status = 'ESCALATED', last_error = ?, locked_by = NULL, locked_until = NULL, updated_at = NOW()
-                WHERE id = ? AND locked_by = ? AND fencing_token = ?
-                """, detail, taskId, ownerId, fencingToken);
-        if (updated == 1) {
-            jdbcTemplate.update("""
-                    INSERT INTO reconciliation_alerts (id, order_id, alert_type, severity, reason, status)
-                    VALUES (?, ?, 'OUTBOX_RETRY_EXHAUSTED', 'HIGH', 'Outbox retries exhausted; manual/reconciliation check required', 'OPEN')
-                    ON CONFLICT (order_id, alert_type) DO UPDATE SET last_checked_at = NOW()
-                    """, UUID.randomUUID(), orderId);
-        }
+    public void escalateTaskFenced(UUID taskId, String ownerId, long fencingToken, UUID orderId, String detail) {
+        txTemplate.executeWithoutResult(status -> {
+            int updated = jdbcTemplate.update("""
+                    UPDATE outbox_tasks
+                    SET status = 'ESCALATED', last_error = ?, locked_by = NULL, locked_until = NULL, updated_at = NOW()
+                    WHERE id = ? AND locked_by = ? AND fencing_token = ? AND locked_until > NOW() AND status = 'PENDING'
+                    """, detail, taskId, ownerId, fencingToken);
+            if (updated == 1) {
+                jdbcTemplate.update("""
+                        INSERT INTO reconciliation_alerts (id, order_id, alert_type, severity, reason, status)
+                        VALUES (?, ?, 'OUTBOX_RETRY_EXHAUSTED', 'HIGH', 'Outbox retries exhausted; manual/reconciliation check required', 'OPEN')
+                        ON CONFLICT (order_id, alert_type) DO UPDATE SET last_checked_at = NOW()
+                        """, UUID.randomUUID(), orderId);
+            }
+        });
     }
 }

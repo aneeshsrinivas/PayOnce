@@ -25,8 +25,12 @@ public class WebhookController {
 
     public WebhookController(
             @Value("${WEBHOOK_SECRET:dev_sandbox_webhook_secret_change_me}") String webhookSecret,
+            @Value("${payonce.webhook.require-explicit-secret:false}") boolean requireExplicitSecret,
             ObjectMapper objectMapper,
             WebhookService webhookService) {
+        if (requireExplicitSecret && "dev_sandbox_webhook_secret_change_me".equals(webhookSecret)) {
+            throw new IllegalStateException("Explicit non-default WEBHOOK_SECRET is required in deployment mode");
+        }
         this.webhookSecret = webhookSecret;
         this.objectMapper = objectMapper;
         this.webhookService = webhookService;

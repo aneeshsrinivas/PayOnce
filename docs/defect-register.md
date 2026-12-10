@@ -13,3 +13,15 @@
 | **DEF-009** | `PaymentAttemptService.java` | Fraud `HOLD` threw `ResponseStatusException` inside `@Transactional`, rolling back `HELD`. | Critical | **Fixed** | Returned structured `AttemptOutcome` from `@Transactional`; controller maps to HTTP `409` after commit. |
 | **DEF-010** | `PaymentAttemptService.java` | Expiry only checked `CREATED` and rolled back `EXPIRED` on throw. | High | **Fixed** | Enforced 15m expiry for all states (`CREATED`, `FAILED`, `HELD`, `PENDING`) and committed `EXPIRED` durably. |
 | **DEF-011** | `PaymentAttemptService.java` | Missing non-blank `Idempotency-Key` validation, `request_hash` check, and strict `FAILED` retry guard. | High | **Fixed** | Added `V4__attempt_request_hash.sql`, `400` on blank key, `422` on payload mismatch, and strict `FAILED` guard. |
+
+## Phase 4A Checkpoint (2026-12-10)
+- **DEF-049 (Submission marker fencing):** FIXED & TESTED (`OutboxWorker` `EXISTS` ownership check; `staleWorkerCannotSetSubmissionMarkerAfterOwnershipLoss`).
+- **DEF-050 (Outbox completion semantics):** FIXED & TESTED (`OutboxWorker` excludes `STALE_IGNORED`/`REJECTED_EVIDENCE` and terminal `HTTP_404` replay).
+- **DEF-051 (Atomic escalation):** FIXED & TESTED (`TransactionTemplate` in `OutboxWorker.escalateTaskFenced`; `escalationRollsBackWhenAlertInsertFailsAndRecoversOnRetry`, `atomicEscalationCreatesOneAlert`).
+- **DEF-052 (Polling claim-generation protection):** FIXED & TESTED (`V8` `poll_fencing_token` + `StatusPollingWorker`; `pollingFencingTokenPreventsStaleScheduleOverwrite`).
+- **DEF-053 (Provider identity validation):** FIXED & TESTED (`TransitionEngine` enforces `"MOCK"`; `transitionEngineValidatesProviderOpRefAmountAndOldAttempts`).
+- **DEF-054 (Transport uncertainty vs. processor evidence):** FIXED & TESTED (`TransitionEngine` separates `UNKNOWN`/`TEMPORARY_UNAVAILABLE` from authoritative `PENDING`).
+- **DEF-055 (Duplicate collection audit deduplication & refund recovery):** FIXED & TESTED (`TransitionEngine` + `RefundService`; `duplicateRefundObligationRecoveredAndIdempotent`).
+- **DEF-062 (Webhook evidence hardening & rollback):** FIXED & TESTED (`WebhookService` removes `"MOCK"` fallback; `webhookRejectsMissingProviderAndInvalidUuid`, `webhookRollsBackOnFailureAndRecoversOnRetry`).
+- **Deployment signing secret guard:** IMPLEMENTED (`WebhookController` `payonce.webhook.require-explicit-secret:false` default-disabled; mandatory deployment enforcement & startup test outstanding).
+- **Outstanding:** Actual process-kill crash scenarios (deferred to benchmark phase), independent SQLite ledger & signed webhook cross-check for the 4 latest runtime scenarios.

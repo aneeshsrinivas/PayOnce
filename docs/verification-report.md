@@ -8,3 +8,21 @@
 | **Backend: Reconciliation & Refunds** | 15m `NEEDS_RECONCILIATION`, 60m alert deduplication, idempotent refund creation. | **PASS** | `ReconciliationAndRefundIntegrationTest` (`payonce_test`). |
 | **Browser E2E (Cases 1–10)** | Normal pay, post-PAID block, double-click, refresh recovery, `NEEDS_RECONCILIATION` polling, outage recovery. | **NOT TESTED** | Code fixed in `App.tsx` (`npm run build` passed), but automated Playwright browser suite not yet executed. |
 | **11. Merchant interface** | Merchant dashboard with orders, pending >30s warning, alerts. | **NOT IMPLEMENTED** | Deferred to next milestone. |
+
+## Phase 4A Checkpoint Verification (2026-12-10)
+- **Automated Suites:** Java `26/26` passed (`payonce_test` with `current_database()` guard before `TRUNCATE ... CASCADE`); Python `4/4` passed; Frontend `npm run build` passed.
+- **New Regression Tests (`Phase4AEvidenceAndFencingIntegrationTest`):**
+  - `atomicEscalationCreatesOneAlert`
+  - `staleWorkerCannotSetSubmissionMarkerAfterOwnershipLoss`
+  - `duplicateRefundObligationRecoveredAndIdempotent`
+  - `transitionEngineValidatesProviderOpRefAmountAndOldAttempts`
+  - `pollingFencingTokenPreventsStaleScheduleOverwrite`
+  - `webhookRejectsMissingProviderAndInvalidUuid`
+  - `escalationRollsBackWhenAlertInsertFailsAndRecoversOnRetry`
+  - `webhookRollsBackOnFailureAndRecoversOnRetry`
+- **Live Runtime Scenarios (PostgreSQL `payonce`, V8 applied):**
+  - `SUCCESS`: Order `92769f73-5f03-47d5-be88-d202cc8b467d` / Attempt `6a0c4613-0289-49f8-8dc4-f28f38d015f7` -> `PAID` / `SUCCEEDED`, `COMPLETED`
+  - `SETTLE_SUCCESS`: Order `fc7b21d9-6b75-4b53-b876-66431c7d95b2` / Attempt `6c5772bf-f9db-491e-8acc-eeb93af374ea` -> `PAID` / `SUCCEEDED`, `COMPLETED`
+  - `SETTLE_FAILURE`: Order `fa235e5f-78f5-43ec-b87d-cb8d38640864` / Attempt `1495958a-6862-4145-a492-a0355217804a` -> `FAILED` / `FAILED`, `COMPLETED`
+  - `DROP`: Order `ebd0ba29-4cd6-476c-8738-dedbce72e9cd` / Attempt `96d3c148-8481-46b6-99b6-8dc55774f3b3` -> `PAID` / `SUCCEEDED`, `COMPLETED`
+- **Outstanding:** Independent SQLite ledger & signed webhook cross-check for the 4 latest runtime scenarios; deployment secret startup test; process-kill crash scenarios.

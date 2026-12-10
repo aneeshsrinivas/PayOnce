@@ -81,26 +81,37 @@ public class TransitionEngine {
         if (attempt == null || !attempt.getOrderId().equals(order.getId())) {
             return new ObservationResult(ObservationOutcome.REJECTED_EVIDENCE, order.getStatus(), null, "Attempt not found or order mismatch");
         }
-        // Transport / unresolved outcomes have no authoritative financial evidence yet; preserve PENDING
+        // Transport uncertainty: may lack external financial evidence; preserve unresolved state without regressing terminal attempts
         if (obs.status() == PaymentProcessor.NormalizedStatus.UNKNOWN
-                || obs.status() == PaymentProcessor.NormalizedStatus.TEMPORARY_UNAVAILABLE
-                || obs.status() == PaymentProcessor.NormalizedStatus.PENDING) {
+                || obs.status() == PaymentProcessor.NormalizedStatus.TEMPORARY_UNAVAILABLE) {
             if ("INITIATED".equals(attempt.getStatus()) || "SUBMITTING".equals(attempt.getStatus())) {
                 attempt.setStatus("PENDING");
                 attempt.setUpdatedAt(Instant.now());
                 attemptRepository.save(attempt);
             }
-            return new ObservationResult(ObservationOutcome.IDEMPOTENT_NOOP, order.getStatus(), attempt.getStatus(), "Unresolved outcome preserved");
+            return new ObservationResult(ObservationOutcome.IDEMPOTENT_NOOP, order.getStatus(), attempt.getStatus(), "Transport uncertainty preserved");
+        }
+        if (obs.provider() == null || obs.provider().isBlank() || !"MOCK".equalsIgnoreCase(obs.provider())) {
+            return new ObservationResult(ObservationOutcome.REJECTED_EVIDENCE, order.getStatus(), attempt.getStatus(), "Unsupported or missing provider");
         }
         if (obs.amountPaise() != order.getAmountPaise() || !"INR".equalsIgnoreCase(obs.currency())) {
             return new ObservationResult(ObservationOutcome.REJECTED_EVIDENCE, order.getStatus(), attempt.getStatus(), "Amount or currency mismatch");
         }
-        if (obs.provider() == null || obs.provider().isBlank()) {
-            return new ObservationResult(ObservationOutcome.REJECTED_EVIDENCE, order.getStatus(), attempt.getStatus(), "Provider missing");
-        }
         if (obs.externalOperationId() == null || obs.externalOperationId().isBlank()
-                || (attempt.getExternalOperationId() != null && !obs.externalOperationId().equals(attempt.getExternalOperationId()))) {
+                || attempt.getExternalOperationId() == null
+                || !obs.externalOperationId().equals(attempt.getExternalOperationId())) {
             return new ObservationResult(ObservationOutcome.REJECTED_EVIDENCE, order.getStatus(), attempt.getStatus(), "External operation ID missing or mismatch");
+        }
+        if (obs.status() == PaymentProcessor.NormalizedStatus.PENDING) {
+            if ("SUCCEEDED".equals(attempt.getStatus()) || "FAILED".equals(attempt.getStatus())) {
+                return new ObservationResult(ObservationOutcome.STALE_IGNORED, order.getStatus(), attempt.getStatus(), "Stale PENDING ignored for terminal attempt");
+            }
+            if ("INITIATED".equals(attempt.getStatus()) || "SUBMITTING".equals(attempt.getStatus())) {
+                attempt.setStatus("PENDING");
+                attempt.setUpdatedAt(Instant.now());
+                attemptRepository.save(attempt);
+            }
+            return new ObservationResult(ObservationOutcome.IDEMPOTENT_NOOP, order.getStatus(), attempt.getStatus(), "Authoritative PENDING preserved");
         }
         if (obs.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED
                 && (obs.processorRef() == null || obs.processorRef().isBlank())) {
@@ -119,6 +130,10 @@ public class TransitionEngine {
                 if (attempt.getId().equals(order.getAcceptedAttemptId())) {
                     return new ObservationResult(ObservationOutcome.IDEMPOTENT_NOOP, "PAID", attempt.getStatus(), "Repeated success for same payment");
                 }
+                if ("SUCCEEDED".equals(attempt.getStatus())) {
+                    refundService.createCorrectiveRefundIfAbsent(order.getId(), attempt.getId(), obs.amountPaise());
+                    return new ObservationResult(ObservationOutcome.IDEMPOTENT_NOOP, "PAID", "SUCCEEDED", "Repeated observation of duplicate collection");
+                }
                 // Distinct additional successful payment on an already PAID order -> durable corrective refund handoff
                 attempt.setStatus("SUCCEEDED");
                 attempt.setProcessorRef(obs.processorRef());
@@ -126,7 +141,7 @@ public class TransitionEngine {
                 attemptRepository.save(attempt);
                 UUID refundId = refundService.createCorrectiveRefundIfAbsent(order.getId(), attempt.getId(), obs.amountPaise());
                 recordTransition(order.getId(), attempt.getId(), "PAID", "PAID", "DUPLICATE_SUCCESS_DETECTED",
-                        obs.source().name(), obs.source().name(), obs.correlationId());
+                        obs.source().name(), obs.source().name(), attempt.getId().toString());
                 return new ObservationResult(ObservationOutcome.DUPLICATE_COLLECTION_DETECTED, "PAID", "SUCCEEDED", "Refund queued: " + refundId);
             }
 
@@ -156,7 +171,12 @@ public class TransitionEngine {
             attempt.setUpdatedAt(now);
             attemptRepository.save(attempt);
 
-            if ("PENDING".equals(prevOrderStatus) || "NEEDS_RECONCILIATION".equals(prevOrderStatus)) {
+            Integer otherUnresolved = jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*) FROM payment_attempts
+                    WHERE order_id = ? AND id <> ? AND status IN ('INITIATED', 'SUBMITTING', 'PENDING', 'UNKNOWN')
+                    """, Integer.class, order.getId(), attempt.getId());
+            if ((otherUnresolved == null || otherUnresolved == 0)
+                    && ("PENDING".equals(prevOrderStatus) || "NEEDS_RECONCILIATION".equals(prevOrderStatus))) {
                 order.setStatus("FAILED");
                 order.setUpdatedAt(now);
                 orderRepository.save(order);

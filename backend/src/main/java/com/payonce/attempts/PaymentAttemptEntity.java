@@ -60,6 +60,10 @@ public class PaymentAttemptEntity {
     public void setRequestHash(String requestHash) { this.requestHash = requestHash; }
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
+    private Instant submissionStartedAt;
+    public Instant getSubmissionStartedAt() { return submissionStartedAt; }
+    private long pollFencingToken;
+    public long getPollFencingToken() { return pollFencingToken; }
     public Instant getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(Instant updatedAt) { this.updatedAt = updatedAt; }
 }
