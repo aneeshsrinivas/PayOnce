@@ -2,6 +2,7 @@
 Uses SQLite WAL mode for transactional ledger persistence, atomic idempotency,
 refund constraints, asynchronous settlement, and HMAC-SHA256 signed webhooks.
 """
+from contextlib import closing
 import hashlib
 import hmac
 import json
@@ -46,7 +47,7 @@ def get_conn(db_path: str = DB_PATH) -> sqlite3.Connection:
 
 def init_db(db_path: str = DB_PATH):
     os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
-    with get_conn(db_path) as conn:
+    with closing(get_conn(db_path)) as conn:
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         conn.execute("""
             CREATE TABLE IF NOT EXISTS payments (
@@ -96,7 +97,7 @@ def init_db(db_path: str = DB_PATH):
             # Backup existing database before migrating legacy 5-column tables
             backup_path = f"{db_path}.bak.v{version}"
             if os.path.exists(db_path) and not os.path.exists(backup_path):
-                with sqlite3.connect(backup_path) as bkp:
+                with closing(sqlite3.connect(backup_path)) as bkp:
                     conn.backup(bkp)
 
             p_cols = {r["name"] for r in conn.execute("PRAGMA table_info(payments)").fetchall()}
@@ -144,7 +145,7 @@ def init_db(db_path: str = DB_PATH):
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version < 2:
             if db_path != ":memory:" and os.path.exists(db_path):
-                with sqlite3.connect(f"{db_path}.v1.bak") as bak_conn:
+                with closing(sqlite3.connect(f"{db_path}.v1.bak")) as bak_conn:
                     conn.backup(bak_conn)
             conn.execute("BEGIN IMMEDIATE")
             try:
@@ -175,7 +176,7 @@ def create_payment(data: dict, db_path: str = DB_PATH) -> tuple[int, dict]:
     req_hash = sha256(f"{op_id}:{order_id}:{amount}:{currency}:{mode}")
     now = utc_now()
 
-    with get_conn(db_path) as conn:
+    with closing(get_conn(db_path)) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
             row = conn.execute("SELECT * FROM payments WHERE operation_id = ?", (op_id,)).fetchone()
@@ -216,13 +217,13 @@ def create_refund(data: dict, db_path: str = DB_PATH) -> tuple[int, dict]:
     currency = data.get("currency", "INR")
     mode = data.get("simulateMode", "SUCCESS")
 
-    if not pid or type(amount) is not int or amount <= 0 or currency != "INR":
+    if not pid or type(amount) is not int or amount <= 0 or currency != "INR" or mode not in {"SUCCESS", "FAILURE", "PENDING", "DROP"}:
         return 400, {"error": "invalid_refund_request"}
 
     req_hash = sha256(f"{op_id}:{pid}:{amount}:{currency}")
     now = utc_now()
 
-    with get_conn(db_path) as conn:
+    with closing(get_conn(db_path)) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
             existing = conn.execute("SELECT * FROM refunds WHERE refund_operation_id = ?", (op_id,)).fetchone()
@@ -248,7 +249,7 @@ def create_refund(data: dict, db_path: str = DB_PATH) -> tuple[int, dict]:
                 conn.execute("COMMIT")
                 return 422, {"error": "refund_exceeds_original_amount"}
 
-            status = "SUCCEEDED" if mode == "SUCCESS" else ("FAILED" if mode == "FAILURE" else "PENDING")
+            status = "SUCCEEDED" if mode in ("SUCCESS", "DROP") else ("FAILED" if mode == "FAILURE" else "PENDING")
             pref = f"ref_refund_{rid}"
             conn.execute("""
                 INSERT INTO refunds (refund_id, refund_operation_id, payment_id, amount_paise, currency, status, processor_ref, request_hash, created_at, updated_at)
@@ -265,7 +266,7 @@ def create_refund(data: dict, db_path: str = DB_PATH) -> tuple[int, dict]:
 def settle_and_deliver_once(db_path: str = DB_PATH, webhook_url: str = WEBHOOK_URL, secret: str = WEBHOOK_SECRET):
     now_ts = time.time()
     now_iso = utc_now()
-    with get_conn(db_path) as conn:
+    with closing(get_conn(db_path)) as conn:
         conn.execute("BEGIN IMMEDIATE")
         due = conn.execute(
             "SELECT * FROM payments WHERE status = 'PENDING' AND settle_at IS NOT NULL AND settle_at <= ? LIMIT 10",
@@ -292,7 +293,7 @@ def settle_and_deliver_once(db_path: str = DB_PATH, webhook_url: str = WEBHOOK_U
             """, (ev_id, "PAYMENT_" + p["target_status"], p["payment_id"], payload, now_ts, now_iso))
         conn.execute("COMMIT")
 
-    with get_conn(db_path) as conn:
+    with closing(get_conn(db_path)) as conn:
         deliveries = conn.execute(
             "SELECT * FROM webhook_deliveries WHERE status = 'PENDING' AND next_retry_at <= ? LIMIT 10",
             (time.time(),),
@@ -309,12 +310,12 @@ def settle_and_deliver_once(db_path: str = DB_PATH, webhook_url: str = WEBHOOK_U
         try:
             with urllib.request.urlopen(req, timeout=3.0) as resp:
                 if 200 <= resp.status < 300:
-                    with get_conn(db_path) as conn:
+                    with closing(get_conn(db_path)) as conn:
                         conn.execute("UPDATE webhook_deliveries SET status = 'DELIVERED' WHERE event_id = ?", (d["event_id"],))
         except Exception as e:
             retries = d["retry_count"] + 1
             backoff = min(30, 2 ** retries)
-            with get_conn(db_path) as conn:
+            with closing(get_conn(db_path)) as conn:
                 conn.execute(
                     "UPDATE webhook_deliveries SET retry_count = ?, next_retry_at = ?, last_error = ? WHERE event_id = ?",
                     (retries, time.time() + backoff, str(e)[:200], d["event_id"]),
@@ -372,18 +373,18 @@ class MockProcessorHandler(BaseHTTPRequestHandler):
             if self.path == "/health":
                 return self._send_json(200, {"status": "UP", "service": "mock-processor", "storage": "sqlite-wal"})
             if self.path == "/ledger":
-                with get_conn() as conn:
+                with closing(get_conn()) as conn:
                     payments = {r["payment_id"]: _payment_dict(r) for r in conn.execute("SELECT * FROM payments")}
                     refunds = {r["refund_id"]: _refund_dict(r) for r in conn.execute("SELECT * FROM refunds")}
                 return self._send_json(200, {"payments": payments, "refunds": refunds})
             if self.path.startswith("/payments/"):
                 pid = self.path.split("/payments/", 1)[1]
-                with get_conn() as conn:
+                with closing(get_conn()) as conn:
                     r = conn.execute("SELECT * FROM payments WHERE payment_id = ? OR operation_id = ?", (pid, pid)).fetchone()
                 return self._send_json(200, _payment_dict(r)) if r else self._send_json(404, {"error": "payment_not_found"})
             if self.path.startswith("/refunds/"):
                 rid = self.path.split("/refunds/", 1)[1]
-                with get_conn() as conn:
+                with closing(get_conn()) as conn:
                     r = conn.execute("SELECT * FROM refunds WHERE refund_id = ? OR refund_operation_id = ?", (rid, rid)).fetchone()
                 return self._send_json(200, _refund_dict(r)) if r else self._send_json(404, {"error": "refund_not_found"})
             return self._send_json(404, {"error": "not_found"})
@@ -407,6 +408,9 @@ class MockProcessorHandler(BaseHTTPRequestHandler):
                 return self._send_json(code, body)
             if self.path == "/refunds":
                 code, body = create_refund(data)
+                if code == 200 and data.get("simulateMode") == "DROP":
+                    self.close_connection = True
+                    return
                 return self._send_json(code, body)
             return self._send_json(404, {"error": "not_found"})
         except Exception as e:

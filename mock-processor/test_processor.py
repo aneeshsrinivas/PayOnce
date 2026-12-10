@@ -1,3 +1,4 @@
+from contextlib import closing
 import os
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ class MockProcessorTests(unittest.TestCase):
         proc.init_db(self.tmp.name)
 
     def tearDown(self):
-        for ext in ("", "-wal", "-shm"):
+        for ext in ("", "-wal", "-shm", ".bak.v0", ".v1.bak"):
             p = self.tmp.name + ext
             if os.path.exists(p):
                 try:
@@ -70,7 +71,7 @@ class MockProcessorTests(unittest.TestCase):
         legacy_db = tempfile.NamedTemporaryFile(delete=False, suffix=".db")
         legacy_db.close()
         try:
-            with sqlite3.connect(legacy_db.name) as c:
+            with closing(sqlite3.connect(legacy_db.name)) as c:
                 c.execute("CREATE TABLE payments (payment_id TEXT PRIMARY KEY, order_id TEXT NOT NULL, amount_paise INTEGER NOT NULL, status TEXT NOT NULL, processor_ref TEXT NOT NULL)")
                 c.execute("CREATE TABLE refunds (refund_id TEXT PRIMARY KEY, payment_id TEXT NOT NULL, amount_paise INTEGER NOT NULL, status TEXT NOT NULL)")
                 c.execute("INSERT INTO payments VALUES ('p-leg-1', 'o-leg-1', 10000, 'SUCCEEDED', 'mock_ref_leg1')")
@@ -81,7 +82,7 @@ class MockProcessorTests(unittest.TestCase):
             proc.init_db(legacy_db.name)
             proc.init_db(legacy_db.name)  # idempotent re-run
 
-            with sqlite3.connect(legacy_db.name) as c:
+            with closing(sqlite3.connect(legacy_db.name)) as c:
                 ver = c.execute("PRAGMA user_version").fetchone()[0]
                 self.assertEqual(ver, 2)
                 self.assertEqual(c.execute("PRAGMA integrity_check").fetchone()[0], "ok")
@@ -89,7 +90,7 @@ class MockProcessorTests(unittest.TestCase):
                 self.assertEqual(row, ("op_p-leg-1", 10000, "INR", "SUCCEEDED"))
                 self.assertEqual(c.execute("SELECT COUNT(*) FROM refunds").fetchone()[0], 1)
         finally:
-            for ext in ("", "-wal", "-shm", ".bak.v0"):
+            for ext in ("", "-wal", "-shm", ".bak.v0", ".v1.bak"):
                 p = legacy_db.name + ext
                 if os.path.exists(p):
                     try:
@@ -130,20 +131,51 @@ class MockProcessorTests(unittest.TestCase):
             self.assertTrue(os.path.exists(f"{db}.v1.bak"))
 
     def test_http_post_and_get_refund_endpoints(self):
-        import http.server, threading, urllib.request, json, app
-        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
-            db = os.path.join(tmp, "http_refund.db")
-            app.init_db(db)
-            app.create_payment({"paymentId": "p-http-1", "orderId": "o-http-1", "amountPaise": 10000, "currency": "INR", "externalOperationId": "op_http_1", "simulateMode": "SUCCESS"}, db_path=db)
+        self._exercise_http_refund("SUCCESS")
 
-            status, post_body = app.create_refund({"refundId": "r-http-1", "refundOperationId": "refund_op_r-http-1", "paymentId": "p-http-1", "amountPaise": 10000, "currency": "INR", "simulateMode": "SUCCESS"}, db_path=db)
-            self.assertEqual(status, 200)
-            self.assertEqual(post_body["refundOperationId"], "refund_op_r-http-1")
-            self.assertEqual(post_body["processorRef"], "ref_refund_r-http-1")
+    def test_http_refund_response_loss_and_replay(self):
+        self._exercise_http_refund("DROP")
 
-            with app.get_conn(db) as c:
-                get_body = app._refund_dict(c.execute("SELECT * FROM refunds WHERE refund_id = ?", ("r-http-1",)).fetchone())
-            self.assertEqual(get_body["processorRef"], post_body["processorRef"])
+    def _exercise_http_refund(self, mode):
+        import http.client
+        import json
+        import threading
+        from unittest.mock import patch
+        original_conn = proc.get_conn
+        original_payment = proc.create_payment
+        original_refund = proc.create_refund
+        db = self.tmp.name
+        original_payment({"paymentId": "p-http", "orderId": "o-http", "amountPaise": 10000}, db)
+        with patch.object(proc, "get_conn", side_effect=lambda path=db: original_conn(path)), \
+             patch.object(proc, "create_refund", side_effect=lambda data: original_refund(data, db)):
+            server = proc.ThreadingHTTPServer(("127.0.0.1", 0), proc.MockProcessorHandler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                request = {"refundId": "r-http", "refundOperationId": "refund_op_r-http", "paymentId": "p-http", "amountPaise": 10000, "simulateMode": mode}
+                def call(method, path, payload=None):
+                    with closing(http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)) as client:
+                        client.request(method, path, json.dumps(payload) if payload is not None else None, {"Content-Type": "application/json"})
+                        response = client.getresponse()
+                        return response.status, json.loads(response.read())
+                if mode == "DROP":
+                    with self.assertRaises(http.client.RemoteDisconnected):
+                        call("POST", "/refunds", request)
+                else:
+                    self.assertEqual(call("POST", "/refunds", request)[0], 200)
+                status, evidence = call("GET", "/refunds/r-http")
+                self.assertEqual(status, 200)
+                self.assertEqual(evidence["status"], "SUCCEEDED")
+                self.assertEqual(evidence["refundOperationId"], "refund_op_r-http")
+                self.assertEqual(evidence["paymentId"], "p-http")
+                self.assertEqual(evidence["processorRef"], "ref_refund_r-http")
+                self.assertEqual(call("POST", "/refunds", dict(request, simulateMode="SUCCESS")), (200, evidence))
+                with closing(original_conn(db)) as conn:
+                    self.assertEqual(conn.execute("SELECT COUNT(*) FROM refunds WHERE status='SUCCEEDED'").fetchone()[0], 1)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=5)
 
 
 if __name__ == "__main__":
