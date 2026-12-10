@@ -74,7 +74,7 @@ public class PaymentAttemptService {
         Instant now = Instant.now();
 
         // Enforce 15-minute checkout expiry for EVERY new initiation and retry (CREATED, FAILED, HELD)
-        if (order.getExpiresAt().isBefore(now)) {
+        if (!now.isBefore(order.getExpiresAt())) {
             if ("CREATED".equals(order.getStatus()) || "FAILED".equals(order.getStatus())) {
                 order.setStatus("EXPIRED");
                 order.setUpdatedAt(now);
@@ -94,9 +94,10 @@ public class PaymentAttemptService {
 
         // Strict retry guard: only allow if no prior attempt OR previous attempt definitively FAILED
         Optional<PaymentAttemptEntity> latest = attemptRepository.findTopByOrderIdOrderByCreatedAtDesc(orderId);
-        if (latest.isPresent() && !"FAILED".equals(latest.get().getStatus())) {
-            return new AttemptOutcome(OutcomeType.CONFLICT, latest.get(), order.getStatus(),
-                    "Previous attempt is not definitively FAILED: " + latest.get().getStatus());
+        if (("FAILED".equals(order.getStatus()) && latest.isEmpty()) ||
+                (latest.isPresent() && !"FAILED".equals(latest.get().getStatus()))) {
+            return new AttemptOutcome(OutcomeType.CONFLICT, latest.orElse(null), order.getStatus(),
+                    "Previous attempt is not definitively FAILED");
         }
 
         // Pre-payment fraud screening (commit HELD durably without throwing inside @Transactional)
