@@ -82,17 +82,27 @@ public class WebhookController {
             var attempt = attemptRepository.findById(paymentId)
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Unknown paymentId"));
 
-            long amountPaise = json.has("amountPaise") ? json.path("amountPaise").asLong() : attempt.getAmountPaise();
-            String currency = json.has("currency") ? json.path("currency").asText("INR") : "INR";
-            PaymentProcessor.NormalizedStatus normStatus = "SUCCEEDED".equalsIgnoreCase(statusRaw)
-                    ? PaymentProcessor.NormalizedStatus.SUCCEEDED
-                    : ("FAILED".equalsIgnoreCase(statusRaw) ? PaymentProcessor.NormalizedStatus.FAILED : PaymentProcessor.NormalizedStatus.PENDING);
+            if (!json.has("amountPaise") || !json.has("currency") || json.path("currency").asText("").isBlank()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Missing mandatory amountPaise or currency");
+            }
+            long amountPaise = json.path("amountPaise").asLong();
+            String currency = json.path("currency").asText();
+            PaymentProcessor.NormalizedStatus normStatus;
+            if ("SUCCEEDED".equalsIgnoreCase(statusRaw)) {
+                normStatus = PaymentProcessor.NormalizedStatus.SUCCEEDED;
+            } else if ("FAILED".equalsIgnoreCase(statusRaw)) {
+                normStatus = PaymentProcessor.NormalizedStatus.FAILED;
+            } else if ("PENDING".equalsIgnoreCase(statusRaw)) {
+                normStatus = PaymentProcessor.NormalizedStatus.PENDING;
+            } else {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Unsupported webhook status: " + statusRaw);
+            }
 
             PaymentObservation obs = new PaymentObservation(
-                    "MOCK",
+                    json.path("provider").asText("MOCK"),
                     attempt.getOrderId(),
                     attempt.getId(),
-                    attempt.getExternalOperationId(),
+                    json.path("operationId").asText(null),
                     json.path("processorRef").asText(null),
                     normStatus,
                     amountPaise,

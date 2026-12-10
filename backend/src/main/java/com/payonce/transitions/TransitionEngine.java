@@ -81,6 +81,17 @@ public class TransitionEngine {
         if (attempt == null || !attempt.getOrderId().equals(order.getId())) {
             return new ObservationResult(ObservationOutcome.REJECTED_EVIDENCE, order.getStatus(), null, "Attempt not found or order mismatch");
         }
+        // Transport / unresolved outcomes have no authoritative financial evidence yet; preserve PENDING
+        if (obs.status() == PaymentProcessor.NormalizedStatus.UNKNOWN
+                || obs.status() == PaymentProcessor.NormalizedStatus.TEMPORARY_UNAVAILABLE
+                || obs.status() == PaymentProcessor.NormalizedStatus.PENDING) {
+            if ("INITIATED".equals(attempt.getStatus()) || "SUBMITTING".equals(attempt.getStatus())) {
+                attempt.setStatus("PENDING");
+                attempt.setUpdatedAt(Instant.now());
+                attemptRepository.save(attempt);
+            }
+            return new ObservationResult(ObservationOutcome.IDEMPOTENT_NOOP, order.getStatus(), attempt.getStatus(), "Unresolved outcome preserved");
+        }
         if (obs.amountPaise() != order.getAmountPaise() || !"INR".equalsIgnoreCase(obs.currency())) {
             return new ObservationResult(ObservationOutcome.REJECTED_EVIDENCE, order.getStatus(), attempt.getStatus(), "Amount or currency mismatch");
         }

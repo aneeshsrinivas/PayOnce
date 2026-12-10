@@ -45,6 +45,7 @@ public class MockPaymentProcessorAdapter implements PaymentProcessor {
                     "paymentId", paymentId.toString(),
                     "orderId", orderId.toString(),
                     "amountPaise", amountPaise,
+                    "currency", "INR",
                     "externalOperationId", externalOperationId != null ? externalOperationId : paymentId.toString(),
                     "simulateMode", simulateMode != null ? simulateMode : "SUCCESS"
             ));
@@ -54,22 +55,10 @@ public class MockPaymentProcessorAdapter implements PaymentProcessor {
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body))
                     .build();
-            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() == 503) {
-                return new ProcessorResponse(NormalizedStatus.TEMPORARY_UNAVAILABLE, null, resp.body());
-            }
-            if (resp.statusCode() >= 400) {
-                return new ProcessorResponse(NormalizedStatus.UNKNOWN, null, "HTTP_" + resp.statusCode());
-            }
-            JsonNode json = objectMapper.readTree(resp.body());
-            return new ProcessorResponse(
-                    normalize(json.path("status").asText("UNKNOWN")),
-                    json.path("processorRef").asText(null),
-                    resp.body()
-            );
+            return parseResponse(httpClient.send(req, HttpResponse.BodyHandlers.ofString()));
         } catch (Exception e) {
             log.warn("Transport/timeout submitting paymentId={} opId={}: {}", paymentId, externalOperationId, e.getMessage());
-            return new ProcessorResponse(NormalizedStatus.UNKNOWN, null, e.getClass().getSimpleName());
+            return new ProcessorResponse(NormalizedStatus.UNKNOWN, "MOCK", null, null, 0, null, e.getClass().getSimpleName());
         }
     }
 
@@ -81,22 +70,10 @@ public class MockPaymentProcessorAdapter implements PaymentProcessor {
                     .timeout(responseTimeout)
                     .GET()
                     .build();
-            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() == 404) {
-                return new ProcessorResponse(NormalizedStatus.UNKNOWN, null, "NOT_FOUND");
-            }
-            if (resp.statusCode() == 503) {
-                return new ProcessorResponse(NormalizedStatus.TEMPORARY_UNAVAILABLE, null, resp.body());
-            }
-            JsonNode json = objectMapper.readTree(resp.body());
-            return new ProcessorResponse(
-                    normalize(json.path("status").asText("UNKNOWN")),
-                    json.path("processorRef").asText(null),
-                    resp.body()
-            );
+            return parseResponse(httpClient.send(req, HttpResponse.BodyHandlers.ofString()));
         } catch (Exception e) {
             log.warn("Transport/timeout retrieving paymentId={}: {}", paymentId, e.getMessage());
-            return new ProcessorResponse(NormalizedStatus.UNKNOWN, null, e.getClass().getSimpleName());
+            return new ProcessorResponse(NormalizedStatus.UNKNOWN, "MOCK", null, null, 0, null, e.getClass().getSimpleName());
         }
     }
 
@@ -107,6 +84,7 @@ public class MockPaymentProcessorAdapter implements PaymentProcessor {
                     "refundId", refundId.toString(),
                     "paymentId", paymentId.toString(),
                     "amountPaise", amountPaise,
+                    "currency", "INR",
                     "simulateMode", simulateMode != null ? simulateMode : "SUCCESS"
             ));
             HttpRequest req = HttpRequest.newBuilder()
@@ -115,25 +93,48 @@ public class MockPaymentProcessorAdapter implements PaymentProcessor {
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body))
                     .build();
-            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
-            if (resp.statusCode() >= 500) {
-                return new ProcessorResponse(NormalizedStatus.UNKNOWN, null, "HTTP_" + resp.statusCode());
-            }
-            JsonNode json = objectMapper.readTree(resp.body());
-            return new ProcessorResponse(normalize(json.path("status").asText("UNKNOWN")), refundId.toString(), resp.body());
+            return parseResponse(httpClient.send(req, HttpResponse.BodyHandlers.ofString()));
         } catch (Exception e) {
-            return new ProcessorResponse(NormalizedStatus.UNKNOWN, null, e.getClass().getSimpleName());
+            return new ProcessorResponse(NormalizedStatus.UNKNOWN, "MOCK", null, null, 0, null, e.getClass().getSimpleName());
         }
     }
 
     @Override
     public ProcessorResponse retrieveRefundStatus(UUID refundId) {
-        return new ProcessorResponse(NormalizedStatus.UNKNOWN, null, "NOT_IMPLEMENTED");
+        try {
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + "/refunds/" + refundId))
+                    .timeout(responseTimeout)
+                    .GET()
+                    .build();
+            return parseResponse(httpClient.send(req, HttpResponse.BodyHandlers.ofString()));
+        } catch (Exception e) {
+            return new ProcessorResponse(NormalizedStatus.UNKNOWN, "MOCK", null, null, 0, null, e.getClass().getSimpleName());
+        }
     }
 
     @Override
     public Set<Capability> capabilities() {
         return EnumSet.of(Capability.IDEMPOTENT_SUBMIT, Capability.FORCE_SYNC_RETRIEVE, Capability.REFUND);
+    }
+
+    private ProcessorResponse parseResponse(HttpResponse<String> resp) throws Exception {
+        if (resp.statusCode() == 503) {
+            return new ProcessorResponse(NormalizedStatus.TEMPORARY_UNAVAILABLE, "MOCK", null, null, 0, null, resp.body());
+        }
+        if (resp.statusCode() >= 400) {
+            return new ProcessorResponse(NormalizedStatus.UNKNOWN, "MOCK", null, null, 0, null, "HTTP_" + resp.statusCode());
+        }
+        JsonNode json = objectMapper.readTree(resp.body());
+        return new ProcessorResponse(
+                normalize(json.path("status").asText("UNKNOWN")),
+                json.path("provider").asText("MOCK"),
+                json.path("operationId").asText(json.path("refundOperationId").asText(null)),
+                json.path("processorRef").asText(null),
+                json.path("amountPaise").asLong(0),
+                json.path("currency").asText(null),
+                resp.body()
+        );
     }
 
     private static NormalizedStatus normalize(String raw) {

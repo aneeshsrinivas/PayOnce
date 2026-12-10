@@ -74,14 +74,14 @@ public class OutboxWorker {
         }
 
         PaymentObservation obs = new PaymentObservation(
-                "MOCK",
+                resp.provider(),
                 attempt.getOrderId(),
                 attempt.getId(),
-                attempt.getExternalOperationId(),
+                resp.operationId(),
                 resp.processorRef(),
                 resp.status(),
-                attempt.getAmountPaise(),
-                "INR",
+                resp.amountPaise(),
+                resp.currency(),
                 PaymentObservation.ObservationSource.PAYMENT_SUBMISSION,
                 null,
                 Instant.now(),

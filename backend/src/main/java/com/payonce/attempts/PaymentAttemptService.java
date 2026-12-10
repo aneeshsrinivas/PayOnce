@@ -25,6 +25,8 @@ public class PaymentAttemptService {
     public record AttemptOutcome(OutcomeType type, PaymentAttemptEntity attempt, String orderStatus, String message) {}
 
     private static final Set<String> ELIGIBLE_ORDER_STATES = Set.of("CREATED", "FAILED");
+    private static final Set<String> ALLOWED_SIMULATE_MODES = Set.of(
+            "SUCCESS", "FAILURE", "PENDING", "DROP", "UNAVAILABLE", "SETTLE_SUCCESS", "SETTLE_FAILURE");
     private final OrderRepository orderRepository;
     private final PaymentAttemptRepository attemptRepository;
     private final OutboxTaskRepository outboxRepository;
@@ -53,7 +55,7 @@ public class PaymentAttemptService {
         }
         OrderEntity order = optOrder.get();
         String normMode = simulateMode != null ? simulateMode : "SUCCESS";
-        if (!Set.of("SUCCESS", "DROP", "FAILURE", "PENDING", "UNAVAILABLE").contains(normMode)) {
+        if (!ALLOWED_SIMULATE_MODES.contains(normMode)) {
             return new AttemptOutcome(OutcomeType.BAD_REQUEST, null, order.getStatus(), "Unsupported simulation mode");
         }
         String payer = payerHash != null ? payerHash : "";
