@@ -31,6 +31,9 @@ public class OrderEntity {
     @Column(name = "expires_at", nullable = false)
     private Instant expiresAt;
 
+    @Column(name = "accepted_attempt_id")
+    private UUID acceptedAttemptId;
+
     @Version
     private long version;
 
@@ -56,6 +59,8 @@ public class OrderEntity {
     public void setRequestHash(String requestHash) { this.requestHash = requestHash; }
     public Instant getExpiresAt() { return expiresAt; }
     public void setExpiresAt(Instant expiresAt) { this.expiresAt = expiresAt; }
+    public UUID getAcceptedAttemptId() { return acceptedAttemptId; }
+    public void setAcceptedAttemptId(UUID acceptedAttemptId) { this.acceptedAttemptId = acceptedAttemptId; }
     public Instant getCreatedAt() { return createdAt; }
     public void setCreatedAt(Instant createdAt) { this.createdAt = createdAt; }
     public Instant getUpdatedAt() { return updatedAt; }

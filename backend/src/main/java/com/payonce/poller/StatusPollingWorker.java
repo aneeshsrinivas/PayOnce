@@ -3,6 +3,7 @@ package com.payonce.poller;
 import com.payonce.attempts.PaymentAttemptEntity;
 import com.payonce.attempts.PaymentAttemptRepository;
 import com.payonce.processor.PaymentProcessor;
+import com.payonce.transitions.PaymentObservation;
 import com.payonce.transitions.TransitionEngine;
 import java.time.Instant;
 import java.util.List;
@@ -12,10 +13,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-/**
- * Independent server-side status polling worker for unresolved payment attempts.
- * Uses exponential backoff (2s, 4s, 8s, 16s, max 30s) with bounded jitter.
- */
 @Component
 public class StatusPollingWorker {
 
@@ -57,18 +54,24 @@ public class StatusPollingWorker {
             return;
         }
         var resp = processor.retrievePaymentStatus(attemptId);
-        if (resp.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED) {
-            attempt.setStatus("SUCCEEDED");
-            attempt.setProcessorRef(resp.processorRef());
-            attempt.setUpdatedAt(Instant.now());
-            attemptRepository.save(attempt);
-            transitionEngine.transition(attempt.getOrderId(), "PAID");
-        } else if (resp.status() == PaymentProcessor.NormalizedStatus.FAILED) {
-            attempt.setStatus("FAILED");
-            attempt.setUpdatedAt(Instant.now());
-            attemptRepository.save(attempt);
-            transitionEngine.transition(attempt.getOrderId(), "FAILED");
-        } else {
+        PaymentObservation obs = new PaymentObservation(
+                "MOCK",
+                attempt.getOrderId(),
+                attempt.getId(),
+                attempt.getExternalOperationId(),
+                resp.processorRef(),
+                resp.status(),
+                attempt.getAmountPaise(),
+                "INR",
+                PaymentObservation.ObservationSource.STATUS_POLLING,
+                null,
+                Instant.now(),
+                "poller-" + attemptId.toString().substring(0, 8)
+        );
+        transitionEngine.applyPaymentObservation(obs);
+
+        if (resp.status() != PaymentProcessor.NormalizedStatus.SUCCEEDED
+                && resp.status() != PaymentProcessor.NormalizedStatus.FAILED) {
             int count = jdbcTemplate.queryForObject(
                     "SELECT poll_count FROM payment_attempts WHERE id = ?", Integer.class, attemptId);
             int baseSec = BACKOFF_SECONDS[Math.min(count, BACKOFF_SECONDS.length - 1)];

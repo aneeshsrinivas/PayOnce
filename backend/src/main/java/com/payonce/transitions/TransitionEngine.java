@@ -1,18 +1,29 @@
 package com.payonce.transitions;
 
+import com.payonce.attempts.PaymentAttemptEntity;
+import com.payonce.attempts.PaymentAttemptRepository;
 import com.payonce.orders.OrderEntity;
 import com.payonce.orders.OrderRepository;
+import com.payonce.processor.PaymentProcessor;
+import com.payonce.refunds.RefundService;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
 public class TransitionEngine {
+
+    public enum ObservationOutcome {
+        APPLIED, IDEMPOTENT_NOOP, DUPLICATE_COLLECTION_DETECTED, STALE_IGNORED, REJECTED_EVIDENCE
+    }
+
+    public record ObservationResult(ObservationOutcome outcome, String orderStatus, String attemptStatus, String detail) {}
 
     private static final Map<String, Set<String>> ALLOWED = Map.of(
             "CREATED", Set.of("PENDING", "HELD", "EXPIRED"),
@@ -24,9 +35,19 @@ public class TransitionEngine {
     );
 
     private final OrderRepository orderRepository;
+    private final PaymentAttemptRepository attemptRepository;
+    private final RefundService refundService;
+    private final JdbcTemplate jdbcTemplate;
 
-    public TransitionEngine(OrderRepository orderRepository) {
+    public TransitionEngine(
+            OrderRepository orderRepository,
+            PaymentAttemptRepository attemptRepository,
+            RefundService refundService,
+            JdbcTemplate jdbcTemplate) {
         this.orderRepository = orderRepository;
+        this.attemptRepository = attemptRepository;
+        this.refundService = refundService;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     @Transactional
@@ -36,7 +57,7 @@ public class TransitionEngine {
 
         String current = order.getStatus();
         if (current.equals(targetStatus)) {
-            return order; // Idempotent no-op
+            return order;
         }
         Set<String> next = ALLOWED.getOrDefault(current, Set.of());
         if (!next.contains(targetStatus)) {
@@ -45,6 +66,99 @@ public class TransitionEngine {
         }
         order.setStatus(targetStatus);
         order.setUpdatedAt(Instant.now());
-        return orderRepository.save(order);
+        OrderEntity saved = orderRepository.save(order);
+        recordTransition(orderId, null, current, targetStatus, "SYSTEM_TRANSITION", "TransitionEngine", null, null);
+        return saved;
+    }
+
+    @Transactional
+    public ObservationResult applyPaymentObservation(PaymentObservation obs) {
+        OrderEntity order = orderRepository.findByIdForUpdate(obs.orderId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Order not found"));
+
+        PaymentAttemptEntity attempt = attemptRepository.findById(obs.paymentAttemptId())
+                .orElse(null);
+        if (attempt == null || !attempt.getOrderId().equals(order.getId())) {
+            return new ObservationResult(ObservationOutcome.REJECTED_EVIDENCE, order.getStatus(), null, "Attempt not found or order mismatch");
+        }
+        if (obs.amountPaise() != order.getAmountPaise() || !"INR".equalsIgnoreCase(obs.currency())) {
+            return new ObservationResult(ObservationOutcome.REJECTED_EVIDENCE, order.getStatus(), attempt.getStatus(), "Amount or currency mismatch");
+        }
+        if (obs.externalOperationId() != null && attempt.getExternalOperationId() != null
+                && !obs.externalOperationId().equals(attempt.getExternalOperationId())) {
+            return new ObservationResult(ObservationOutcome.REJECTED_EVIDENCE, order.getStatus(), attempt.getStatus(), "External operation ID mismatch");
+        }
+
+        Instant now = Instant.now();
+        String prevOrderStatus = order.getStatus();
+
+        if (obs.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED) {
+            if ("PAID".equals(prevOrderStatus)) {
+                if (attempt.getId().equals(order.getAcceptedAttemptId())) {
+                    return new ObservationResult(ObservationOutcome.IDEMPOTENT_NOOP, "PAID", attempt.getStatus(), "Repeated success for same payment");
+                }
+                // Distinct additional successful payment on an already PAID order -> durable corrective refund handoff
+                attempt.setStatus("SUCCEEDED");
+                attempt.setProcessorRef(obs.processorRef());
+                attempt.setUpdatedAt(now);
+                attemptRepository.save(attempt);
+                UUID refundId = refundService.createCorrectiveRefundIfAbsent(order.getId(), attempt.getId(), obs.amountPaise());
+                recordTransition(order.getId(), attempt.getId(), "PAID", "PAID", "DUPLICATE_SUCCESS_DETECTED",
+                        obs.source().name(), obs.source().name(), obs.correlationId());
+                return new ObservationResult(ObservationOutcome.DUPLICATE_COLLECTION_DETECTED, "PAID", "SUCCEEDED", "Refund queued: " + refundId);
+            }
+
+            attempt.setStatus("SUCCEEDED");
+            attempt.setProcessorRef(obs.processorRef());
+            attempt.setUpdatedAt(now);
+            attemptRepository.save(attempt);
+
+            order.setStatus("PAID");
+            order.setAcceptedAttemptId(attempt.getId());
+            order.setUpdatedAt(now);
+            orderRepository.save(order);
+
+            recordTransition(order.getId(), attempt.getId(), prevOrderStatus, "PAID", "PROCESSOR_SUCCEEDED",
+                    obs.source().name(), obs.source().name(), obs.correlationId());
+            return new ObservationResult(ObservationOutcome.APPLIED, "PAID", "SUCCEEDED", "Order marked PAID");
+        }
+
+        if (obs.status() == PaymentProcessor.NormalizedStatus.FAILED) {
+            if ("PAID".equals(prevOrderStatus) || "SUCCEEDED".equals(attempt.getStatus())) {
+                return new ObservationResult(ObservationOutcome.STALE_IGNORED, prevOrderStatus, attempt.getStatus(), "Stale failure ignored for PAID order");
+            }
+            if ("FAILED".equals(attempt.getStatus()) && "FAILED".equals(prevOrderStatus)) {
+                return new ObservationResult(ObservationOutcome.IDEMPOTENT_NOOP, "FAILED", "FAILED", "Already FAILED");
+            }
+            attempt.setStatus("FAILED");
+            attempt.setUpdatedAt(now);
+            attemptRepository.save(attempt);
+
+            if ("PENDING".equals(prevOrderStatus) || "NEEDS_RECONCILIATION".equals(prevOrderStatus)) {
+                order.setStatus("FAILED");
+                order.setUpdatedAt(now);
+                orderRepository.save(order);
+                recordTransition(order.getId(), attempt.getId(), prevOrderStatus, "FAILED", "PROCESSOR_FAILED",
+                        obs.source().name(), obs.source().name(), obs.correlationId());
+            }
+            return new ObservationResult(ObservationOutcome.APPLIED, order.getStatus(), "FAILED", "Attempt marked FAILED");
+        }
+
+        // PENDING / UNKNOWN / TEMPORARY_UNAVAILABLE -> preserve unresolved outcome
+        if ("INITIATED".equals(attempt.getStatus()) || "SUBMITTING".equals(attempt.getStatus())) {
+            attempt.setStatus("PENDING");
+            attempt.setUpdatedAt(now);
+            attemptRepository.save(attempt);
+        }
+        return new ObservationResult(ObservationOutcome.IDEMPOTENT_NOOP, order.getStatus(), attempt.getStatus(), "Unresolved outcome preserved");
+    }
+
+    private void recordTransition(
+            UUID orderId, UUID attemptId, String fromState, String toState,
+            String trigger, String actor, String source, String correlationId) {
+        jdbcTemplate.update("""
+                INSERT INTO transition_logs (order_id, attempt_id, from_state, to_state, trigger_event, actor, observation_source, correlation_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, orderId, attemptId, fromState, toState, trigger, actor, source, correlationId);
     }
 }

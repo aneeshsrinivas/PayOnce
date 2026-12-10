@@ -3,6 +3,7 @@ package com.payonce.outbox;
 import com.payonce.attempts.PaymentAttemptEntity;
 import com.payonce.attempts.PaymentAttemptRepository;
 import com.payonce.processor.PaymentProcessor;
+import com.payonce.transitions.PaymentObservation;
 import com.payonce.transitions.TransitionEngine;
 import java.time.Instant;
 import java.util.List;
@@ -60,7 +61,6 @@ public class OutboxWorker {
         if (attempt == null) {
             return;
         }
-        // If already submitted previously (e.g. lease expired), retrieve status first instead of blind resubmit
         PaymentProcessor.ProcessorResponse resp;
         if ("INITIATED".equals(attempt.getStatus())) {
             resp = processor.submitPayment(
@@ -73,24 +73,30 @@ public class OutboxWorker {
             resp = processor.retrievePaymentStatus(attempt.getId());
         }
 
-        if (resp.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED) {
-            attempt.setStatus("SUCCEEDED");
-            attempt.setProcessorRef(resp.processorRef());
-            attempt.setUpdatedAt(Instant.now());
-            attemptRepository.save(attempt);
-            transitionEngine.transition(attempt.getOrderId(), "PAID");
-            markOutboxDone(attemptId);
-        } else if (resp.status() == PaymentProcessor.NormalizedStatus.FAILED) {
-            attempt.setStatus("FAILED");
-            attempt.setUpdatedAt(Instant.now());
-            attemptRepository.save(attempt);
-            transitionEngine.transition(attempt.getOrderId(), "FAILED");
-            markOutboxDone(attemptId);
+        PaymentObservation obs = new PaymentObservation(
+                "MOCK",
+                attempt.getOrderId(),
+                attempt.getId(),
+                attempt.getExternalOperationId(),
+                resp.processorRef(),
+                resp.status(),
+                attempt.getAmountPaise(),
+                "INR",
+                PaymentObservation.ObservationSource.PAYMENT_SUBMISSION,
+                null,
+                Instant.now(),
+                workerId
+        );
+        transitionEngine.applyPaymentObservation(obs);
+
+        if (resp.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED
+                || resp.status() == PaymentProcessor.NormalizedStatus.FAILED) {
+            jdbcTemplate.update("""
+                    UPDATE outbox_tasks
+                    SET status = 'COMPLETED', locked_by = NULL, locked_until = NULL, updated_at = NOW()
+                    WHERE aggregate_id = ?
+                    """, attemptId);
         } else {
-            // UNKNOWN / PENDING / TEMPORARY_UNAVAILABLE -> preserve unresolved outcome, schedule backoff
-            attempt.setStatus("PENDING");
-            attempt.setUpdatedAt(Instant.now());
-            attemptRepository.save(attempt);
             jdbcTemplate.update("""
                     UPDATE outbox_tasks
                     SET retry_count = retry_count + 1,
@@ -101,13 +107,5 @@ public class OutboxWorker {
                     WHERE aggregate_id = ? AND locked_by = ?
                     """, attemptId, workerId);
         }
-    }
-
-    private void markOutboxDone(UUID attemptId) {
-        jdbcTemplate.update("""
-                UPDATE outbox_tasks
-                SET status = 'COMPLETED', locked_by = NULL, locked_until = NULL, updated_at = NOW()
-                WHERE aggregate_id = ?
-                """, attemptId);
     }
 }

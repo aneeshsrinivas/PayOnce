@@ -3,6 +3,8 @@ package com.payonce.webhooks;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.payonce.attempts.PaymentAttemptRepository;
+import com.payonce.processor.PaymentProcessor;
+import com.payonce.transitions.PaymentObservation;
 import com.payonce.transitions.TransitionEngine;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -66,7 +68,7 @@ public class WebhookController {
             JsonNode json = objectMapper.readTree(rawBody);
             String eventId = json.path("eventId").asText();
             UUID paymentId = UUID.fromString(json.path("paymentId").asText());
-            String status = json.path("status").asText();
+            String statusRaw = json.path("status").asText();
             String payloadHash = sha256(rawBody);
 
             try {
@@ -80,23 +82,33 @@ public class WebhookController {
             var attempt = attemptRepository.findById(paymentId)
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Unknown paymentId"));
 
-            if ("SUCCEEDED".equalsIgnoreCase(status)) {
-                attempt.setStatus("SUCCEEDED");
-                attempt.setUpdatedAt(Instant.now());
-                attemptRepository.save(attempt);
-                transitionEngine.transition(attempt.getOrderId(), "PAID");
-            } else if ("FAILED".equalsIgnoreCase(status)) {
-                attempt.setStatus("FAILED");
-                attempt.setUpdatedAt(Instant.now());
-                attemptRepository.save(attempt);
-                transitionEngine.transition(attempt.getOrderId(), "FAILED");
-            }
+            long amountPaise = json.has("amountPaise") ? json.path("amountPaise").asLong() : attempt.getAmountPaise();
+            String currency = json.has("currency") ? json.path("currency").asText("INR") : "INR";
+            PaymentProcessor.NormalizedStatus normStatus = "SUCCEEDED".equalsIgnoreCase(statusRaw)
+                    ? PaymentProcessor.NormalizedStatus.SUCCEEDED
+                    : ("FAILED".equalsIgnoreCase(statusRaw) ? PaymentProcessor.NormalizedStatus.FAILED : PaymentProcessor.NormalizedStatus.PENDING);
+
+            PaymentObservation obs = new PaymentObservation(
+                    "MOCK",
+                    attempt.getOrderId(),
+                    attempt.getId(),
+                    attempt.getExternalOperationId(),
+                    json.path("processorRef").asText(null),
+                    normStatus,
+                    amountPaise,
+                    currency,
+                    PaymentObservation.ObservationSource.WEBHOOK,
+                    eventId,
+                    Instant.now(),
+                    "wh-" + eventId
+            );
+            var res = transitionEngine.applyPaymentObservation(obs);
 
             jdbcTemplate.update(
-                    "UPDATE webhook_events SET processed_at = NOW(), result = 'PROCESSED' WHERE provider = 'MOCK' AND event_id = ?",
-                    eventId);
+                    "UPDATE webhook_events SET processed_at = NOW(), result = ? WHERE provider = 'MOCK' AND event_id = ?",
+                    res.outcome().name(), eventId);
 
-            return ResponseEntity.ok(Map.of("status", "PROCESSED", "eventId", eventId));
+            return ResponseEntity.ok(Map.of("status", res.outcome().name(), "eventId", eventId));
         } catch (ResponseStatusException rse) {
             throw rse;
         } catch (Exception e) {
