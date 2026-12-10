@@ -167,7 +167,7 @@ def create_payment(data: dict, db_path: str = DB_PATH) -> tuple[int, dict]:
     currency = data.get("currency", "INR")
     mode = data.get("simulateMode", "SUCCESS")
 
-    if not order_id or not isinstance(amount, int) or amount <= 0 or currency != "INR" or mode not in ALLOWED_MODES:
+    if not order_id or type(amount) is not int or amount <= 0 or currency != "INR" or mode not in ALLOWED_MODES:
         return 400, {"error": "invalid_payment_request"}
     if mode == "UNAVAILABLE":
         return 503, {"error": "processor_unavailable"}
@@ -216,7 +216,7 @@ def create_refund(data: dict, db_path: str = DB_PATH) -> tuple[int, dict]:
     currency = data.get("currency", "INR")
     mode = data.get("simulateMode", "SUCCESS")
 
-    if not pid or not isinstance(amount, int) or amount <= 0 or currency != "INR":
+    if not pid or type(amount) is not int or amount <= 0 or currency != "INR":
         return 400, {"error": "invalid_refund_request"}
 
     req_hash = sha256(f"{op_id}:{pid}:{amount}:{currency}")
@@ -228,10 +228,13 @@ def create_refund(data: dict, db_path: str = DB_PATH) -> tuple[int, dict]:
             existing = conn.execute("SELECT * FROM refunds WHERE refund_operation_id = ?", (op_id,)).fetchone()
             if existing is not None:
                 conn.execute("COMMIT")
-                if existing["request_hash"] != req_hash:
+                if existing["request_hash"] != req_hash or existing["refund_id"] != rid:
                     return 422, {"error": "conflicting_refund_operation_id"}
                 return 200, _refund_dict(existing)
 
+            if conn.execute("SELECT 1 FROM refunds WHERE refund_id = ?", (rid,)).fetchone():
+                conn.execute("COMMIT")
+                return 422, {"error": "conflicting_refund_id"}
             pay = conn.execute("SELECT * FROM payments WHERE payment_id = ?", (pid,)).fetchone()
             if pay is None or pay["status"] != "SUCCEEDED":
                 conn.execute("COMMIT")

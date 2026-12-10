@@ -14,8 +14,14 @@ public interface PaymentProcessor {
             String processorRef,
             long amountPaise,
             String currency,
-            String rawDetail
-    ) {}
+            String rawDetail,
+            String refundId,
+            String paymentId
+    ) {
+        public ProcessorResponse(NormalizedStatus status, String provider, String operationId, String processorRef, long amountPaise, String currency, String rawDetail) {
+            this(status, provider, operationId, processorRef, amountPaise, currency, rawDetail, null, null);
+        }
+    }
 
     ProcessorResponse submitPayment(UUID paymentId, UUID orderId, long amountPaise, String externalOperationId, String simulateMode);
 

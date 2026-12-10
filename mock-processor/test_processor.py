@@ -44,6 +44,23 @@ class MockProcessorTests(unittest.TestCase):
         c2, _ = proc.create_refund({"refundId": "r2", "paymentId": pid, "amountPaise": 100, "currency": "INR"}, self.tmp.name)
         self.assertEqual(c2, 422)
 
+    def test_refund_identity_conflicts(self):
+        proc.create_payment({"paymentId": "p", "orderId": "o", "amountPaise": 5000}, self.tmp.name)
+        request = {"refundId": "r", "refundOperationId": "op-r", "paymentId": "p", "amountPaise": 1000}
+        code, first = proc.create_refund(request, self.tmp.name)
+        self.assertEqual(code, 200)
+        self.assertEqual(proc.create_refund(request, self.tmp.name), (200, first))
+        self.assertEqual(proc.create_refund(dict(request, refundId="other"), self.tmp.name)[0], 422)
+        self.assertEqual(proc.create_refund(dict(request, refundOperationId="other"), self.tmp.name)[0], 422)
+
+    def test_concurrent_refund_limit(self):
+        from concurrent.futures import ThreadPoolExecutor
+        proc.create_payment({"paymentId": "p", "orderId": "o", "amountPaise": 5000}, self.tmp.name)
+        def refund(i):
+            return proc.create_refund({"refundId": str(i), "paymentId": "p", "amountPaise": 5000}, self.tmp.name)[0]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            self.assertEqual(sorted(pool.map(refund, range(4))), [200, 422, 422, 422])
+
     def test_webhook_hmac_signature(self):
         sig = proc.sign_webhook("secret", "1700000000", '{"eventId":"e1"}')
         self.assertEqual(len(sig), 64)

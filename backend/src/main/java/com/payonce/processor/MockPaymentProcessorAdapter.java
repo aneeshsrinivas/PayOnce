@@ -134,12 +134,14 @@ public class MockPaymentProcessorAdapter implements PaymentProcessor {
         JsonNode json = objectMapper.readTree(resp.body());
         return new ProcessorResponse(
                 normalize(json.path("status").asText("UNKNOWN")),
-                json.path("provider").asText("MOCK"),
+                json.path("provider").asText(null),
                 json.path("operationId").asText(json.path("refundOperationId").asText(null)),
                 json.path("processorRef").asText(null),
                 json.path("amountPaise").asLong(0),
                 json.path("currency").asText(null),
-                resp.body()
+                resp.body(),
+                json.path("refundId").asText(null),
+                json.path("paymentId").asText(null)
         );
     }
 

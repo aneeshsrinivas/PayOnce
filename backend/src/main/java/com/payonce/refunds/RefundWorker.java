@@ -100,7 +100,7 @@ public class RefundWorker {
             }
         }
 
-        boolean validEvidence = validateEvidence(resp, expectedProvider, amountPaise, expectedCurrency, existingRef);
+        boolean validEvidence = validateEvidence(resp, expectedProvider, amountPaise, expectedCurrency, existingRef, task.refundId(), paymentId, expectedOpId);
         if (validEvidence && (resp.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED
                 || resp.status() == PaymentProcessor.NormalizedStatus.FAILED)) {
             String targetStatus = resp.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED ? "SUCCEEDED" : "FAILED";
@@ -114,7 +114,7 @@ public class RefundWorker {
                         locked_by = NULL,
                         locked_until = NULL,
                         updated_at = NOW()
-                    WHERE id = ? AND locked_by = ? AND fencing_token = ?
+                    WHERE id = ? AND locked_by = ? AND fencing_token = ? AND locked_until > NOW()
                     """, err != null ? err.substring(0, Math.min(120, err.length())) : "UNRESOLVED",
                     task.taskId(), ownerId, task.fencingToken());
         }
@@ -202,7 +202,7 @@ public class RefundWorker {
         }
 
         final var finalResp = resp;
-        boolean validEvidence = validateEvidence(finalResp, expectedProvider, amountPaise, expectedCurrency, existingRef);
+        boolean validEvidence = validateEvidence(finalResp, expectedProvider, amountPaise, expectedCurrency, existingRef, task.refundId(), paymentId, expectedOpId);
         if (validEvidence && (finalResp.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED
                 || finalResp.status() == PaymentProcessor.NormalizedStatus.FAILED)) {
             String targetStatus = finalResp.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED ? "SUCCEEDED" : "FAILED";
@@ -225,10 +225,14 @@ public class RefundWorker {
             String expectedProvider,
             long expectedAmount,
             String expectedCurrency,
-            String existingRef) {
+            String existingRef, UUID refundId, UUID paymentId, String operationId) {
         if (resp.status() != PaymentProcessor.NormalizedStatus.SUCCEEDED
                 && resp.status() != PaymentProcessor.NormalizedStatus.FAILED) {
             return true;
+        }
+        if (!refundId.toString().equals(resp.refundId()) || !paymentId.toString().equals(resp.paymentId())
+                || operationId == null || !operationId.equals(resp.operationId())) {
+            return false;
         }
         if (resp.provider() == null || !resp.provider().equalsIgnoreCase(expectedProvider)) {
             return false;
@@ -244,13 +248,16 @@ public class RefundWorker {
 
     public void applyTerminalRefundAndCompleteFenced(ClaimedRefundTask task, String ownerId, String targetStatus, String processorRef) {
         txTemplate.executeWithoutResult(status -> {
+            if (completeTaskFenced(task.taskId(), ownerId, task.fencingToken()) != 1) {
+                status.setRollbackOnly();
+                return;
+            }
             jdbcTemplate.update("""
                     UPDATE refunds
                     SET status = ?, processor_ref = COALESCE(?, processor_ref),
                         last_verified_status = ?, last_verified_at = NOW(), updated_at = NOW()
                     WHERE id = ? AND status <> 'SUCCEEDED'
                     """, targetStatus, processorRef, targetStatus, task.refundId());
-            completeTaskFenced(task.taskId(), ownerId, task.fencingToken());
         });
     }
 
@@ -258,7 +265,7 @@ public class RefundWorker {
         return jdbcTemplate.update("""
                 UPDATE outbox_tasks
                 SET status = 'COMPLETED', locked_by = NULL, locked_until = NULL, updated_at = NOW()
-                WHERE id = ? AND locked_by = ? AND fencing_token = ?
+                WHERE id = ? AND locked_by = ? AND fencing_token = ? AND locked_until > NOW()
                 """, taskId, ownerId, fencingToken);
     }
 
@@ -272,7 +279,7 @@ public class RefundWorker {
                     locked_by = NULL,
                     locked_until = NULL,
                     updated_at = NOW()
-                WHERE id = ? AND locked_by = ? AND fencing_token = ?
+                WHERE id = ? AND locked_by = ? AND fencing_token = ? AND locked_until > NOW()
                 """, backoffSec, err, taskId, ownerId, fencingToken);
     }
 
