@@ -9,6 +9,7 @@ interface StoredCheckout {
   orderIdempotencyKey: string;
   orderId: string | null;
   attemptIdempotencyKey: string | null;
+  submissionUncertain?: boolean;
   amountPaise: number;
 }
 
@@ -17,6 +18,7 @@ export function App() {
   const [orderId, setOrderId] = useState<string | null>(null);
   const [orderStatus, setOrderStatus] = useState<string | null>(null);
   const [amountPaise, setAmountPaise] = useState<number>(10000);
+  const [uncertain, setUncertain] = useState(false);
   const [recovering, setRecovering] = useState<boolean>(false);
   const [busy, setBusy] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -37,6 +39,7 @@ export function App() {
     const epoch = checkoutEpochRef.current;
     try {
       const saved: StoredCheckout = JSON.parse(raw);
+      setUncertain(Boolean(saved.submissionUncertain));
       setAmountPaise(saved.amountPaise || 10000);
       if (saved.orderId) {
         setOrderId(saved.orderId);
@@ -50,7 +53,7 @@ export function App() {
           })
           .catch(() => {
             if (checkoutEpochRef.current !== epoch) return;
-            setOrderStatus("PENDING"); // Trigger recovery polling loop
+            setUncertain(true); // Connectivity is not processor evidence
             setRecovering(false);
             setErrorMsg("Backend unavailable while recovering checkout; retrying...");
           });
@@ -62,7 +65,7 @@ export function App() {
 
   // Exponential backoff polling (2s, 4s, 8s, 16s, max 30s + bounded jitter) for PENDING & NEEDS_RECONCILIATION
   useEffect(() => {
-    if (!orderId || !orderStatus || !POLL_STATES.has(orderStatus)) return;
+    if (!orderId || (!uncertain && (!orderStatus || !POLL_STATES.has(orderStatus)))) return;
     const epoch = checkoutEpochRef.current;
     const delays = [2000, 4000, 8000, 16000, 30000];
     let attempt = 0;
@@ -77,7 +80,20 @@ export function App() {
           if (cancelled || checkoutEpochRef.current !== epoch) return;
           setErrorMsg(null);
           setOrderStatus(d.status);
-          if (POLL_STATES.has(d.status)) {
+          // Resolve uncertainty automatically only when the server confirms a
+          // non-retryable state. FAILED/CREATED require replay of the saved key.
+          if (!PAY_ALLOWED_STATES.has(d.status)) {
+            const raw = localStorage.getItem(STORAGE_KEY);
+            if (raw) {
+              const saved: StoredCheckout = JSON.parse(raw);
+              if (saved.orderId === orderId) {
+                saved.submissionUncertain = false;
+                localStorage.setItem(STORAGE_KEY, JSON.stringify(saved));
+              }
+            }
+            setUncertain(false);
+          }
+          if (POLL_STATES.has(d.status) || (uncertain && PAY_ALLOWED_STATES.has(d.status))) {
             const base = delays[Math.min(attempt++, delays.length - 1)];
             const jitter = Math.floor(Math.random() * 500);
             const delay = Math.min(30000, base + jitter);
@@ -95,11 +111,11 @@ export function App() {
       cancelled = true;
       if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [orderId, orderStatus]);
+  }, [orderId, orderStatus, uncertain]);
 
   const createAndPay = async () => {
     if (inFlightRef.current || recovering) return;
-    if (orderStatus && !PAY_ALLOWED_STATES.has(orderStatus)) return;
+    if (orderStatus && !PAY_ALLOWED_STATES.has(orderStatus) && !uncertain) return;
     inFlightRef.current = true;
     setBusy(true);
     setErrorMsg(null);
@@ -132,11 +148,14 @@ export function App() {
       }
 
       // Persist attemptIdempotencyKey BEFORE sending POST /attempts (DEF-006)
-      if (!stored.attemptIdempotencyKey || orderStatus === "FAILED") {
+      if (!stored.attemptIdempotencyKey || (orderStatus === "FAILED" && !stored.submissionUncertain)) {
         stored.attemptIdempotencyKey = crypto.randomUUID();
         localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
       }
 
+      stored.submissionUncertain = true;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+      setUncertain(true);
       const attRes = await fetch(`${API_BASE}/v1/orders/${stored.orderId}/attempts`, {
         method: "POST",
         headers: { "Content-Type": "application/json", "Idempotency-Key": stored.attemptIdempotencyKey },
@@ -148,6 +167,9 @@ export function App() {
       const att = await attRes.json();
       if (checkoutEpochRef.current !== epoch) return;
       if (att.orderStatus) setOrderStatus(att.orderStatus);
+      stored.submissionUncertain = false;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+      setUncertain(false);
     } catch {
       setErrorMsg("Unable to reach backend. Payment outcome is unknown; please wait or refresh.");
     } finally {
@@ -163,6 +185,7 @@ export function App() {
     setOrderStatus(null);
     setErrorMsg(null);
     setRecovering(false);
+    setUncertain(false);
   };
 
   const canPay = !recovering && !busy && (!orderId || (orderStatus !== null && PAY_ALLOWED_STATES.has(orderStatus)));
@@ -178,12 +201,12 @@ export function App() {
       <p>Amount: <strong>INR {(amountPaise / 100).toFixed(2)}</strong></p>
       {orderId && <p>Order ID: <code data-testid="order-id">{orderId}</code></p>}
       {orderStatus && <p>Status: <strong data-testid="order-status">{orderStatus}</strong></p>}
-      {isUnresolved && <p style={{ color: "#b45309" }}>Checking your payment. Please do not pay again.</p>}
+      {(isUnresolved || uncertain) && <p style={{ color: "#b45309" }}>Checking your payment. Please do not pay again.</p>}
       {errorMsg && <p style={{ color: "#b91c1c" }}>{errorMsg}</p>}
       <div style={{ display: "flex", gap: "0.75rem", marginTop: "1rem" }}>
         {orderStatus !== "PAID" && (
           <button onClick={createAndPay} disabled={!canPay} data-testid="pay-button">
-            {isUnresolved ? "Checking payment..." : orderStatus === "FAILED" ? "Retry Payment (Sandbox)" : "Pay Now (Sandbox)"}
+            {isUnresolved ? "Checking payment..." : uncertain ? "Recover existing payment" : orderStatus === "FAILED" ? "Retry Payment (Sandbox)" : "Pay Now (Sandbox)"}
           </button>
         )}
         {canStartNew && (
