@@ -10,6 +10,7 @@ interface StoredCheckout {
   orderId: string | null;
   attemptIdempotencyKey: string | null;
   amountPaise: number;
+  submissionUncertain?: boolean;
 }
 
 export function App() {
@@ -132,10 +133,11 @@ export function App() {
       }
 
       // Persist attemptIdempotencyKey BEFORE sending POST /attempts (DEF-006)
-      if (!stored.attemptIdempotencyKey || orderStatus === "FAILED") {
+      if (!stored.attemptIdempotencyKey || (orderStatus === "FAILED" && !stored.submissionUncertain)) {
         stored.attemptIdempotencyKey = crypto.randomUUID();
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
       }
+      stored.submissionUncertain = true;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
 
       const attRes = await fetch(`${API_BASE}/v1/orders/${stored.orderId}/attempts`, {
         method: "POST",
@@ -148,6 +150,10 @@ export function App() {
       const att = await attRes.json();
       if (checkoutEpochRef.current !== epoch) return;
       if (att.orderStatus) setOrderStatus(att.orderStatus);
+      if (attRes.ok) {
+        stored.submissionUncertain = false;
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+      }
     } catch {
       setErrorMsg("Unable to reach backend. Payment outcome is unknown; please wait or refresh.");
     } finally {
