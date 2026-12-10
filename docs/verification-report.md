@@ -26,3 +26,8 @@
   - `SETTLE_FAILURE`: Order `fa235e5f-78f5-43ec-b87d-cb8d38640864` / Attempt `1495958a-6862-4145-a492-a0355217804a` -> `FAILED` / `FAILED`, `COMPLETED`
   - `DROP`: Order `ebd0ba29-4cd6-476c-8738-dedbce72e9cd` / Attempt `96d3c148-8481-46b6-99b6-8dc55774f3b3` -> `PAID` / `SUCCEEDED`, `COMPLETED`
 - **Outstanding:** Independent SQLite ledger & signed webhook cross-check for the 4 latest runtime scenarios; deployment secret startup test; process-kill crash scenarios.
+
+## Phase 4B.5 Acceptance Verification (2026-12-10)
+- **Automated Suites:** Java `36/36` passed (`payonce_test`); Python `6/6` passed; Frontend `npm run build` passed.
+- **Historical Refund (`b60d2c64-4b5b-4aa6-bed0-37075bd15a80`):** PostgreSQL `SUCCEEDED`, SQLite `SUCCEEDED`, Outbox `COMPLETED`, `fencing_token = 11`, Net = `10000` paise.
+- **Second Refund (`3a90bc5a-8b2a-4db3-9e9d-57e2c59f5bb9`):** Recovered by `RefundWorker` to PostgreSQL `SUCCEEDED`, SQLite `SUCCEEDED`, Outbox `COMPLETED`, `fencing_token = 723`, matching `refundOperationId = refund_op_3a90bc5a-8b2a-4db3-9e9d-57e2c59f5bb9` and `processorRef = ref_refund_3a90bc5a-8b2a-4db3-9e9d-57e2c59f5bb9`, Net = `10000` paise.

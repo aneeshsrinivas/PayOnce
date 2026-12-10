@@ -7,22 +7,121 @@ import java.util.UUID;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Component
 public class RefundWorker {
 
+    public record ClaimedRefundTask(UUID taskId, UUID refundId, long fencingToken, int retryCount) {}
+
+    private static final int MAX_RETRIES = 10;
+    private static final int[] BACKOFF_SECONDS = {2, 4, 8, 16, 30};
+
     private final JdbcTemplate jdbcTemplate;
     private final PaymentProcessor processor;
+    private final TransactionTemplate txTemplate;
     private final String workerId = "refund-worker-" + UUID.randomUUID().toString().substring(0, 8);
 
-    public RefundWorker(JdbcTemplate jdbcTemplate, PaymentProcessor processor) {
+    public RefundWorker(JdbcTemplate jdbcTemplate, PaymentProcessor processor, PlatformTransactionManager txManager) {
         this.jdbcTemplate = jdbcTemplate;
         this.processor = processor;
+        this.txTemplate = new TransactionTemplate(txManager);
     }
 
     @Scheduled(fixedDelay = 1000)
     public void processRefunds() {
-        List<UUID> claimed = jdbcTemplate.queryForList("""
+        List<ClaimedRefundTask> claimed = claimDueRefundTasks(workerId, 10);
+        for (ClaimedRefundTask task : claimed) {
+            processClaimedRefundTask(task, workerId);
+        }
+        recoverEscalatedRefunds();
+    }
+
+    public void recoverEscalatedRefunds() {
+        List<ClaimedRefundTask> escalated = jdbcTemplate.query("""
+                WITH cte AS (
+                    SELECT id FROM outbox_tasks
+                    WHERE status = 'ESCALATED'
+                      AND task_type = 'SUBMIT_REFUND'
+                      AND (next_retry_at IS NULL OR next_retry_at <= NOW())
+                      AND (locked_until IS NULL OR locked_until < NOW())
+                    ORDER BY updated_at
+                    LIMIT 5
+                    FOR UPDATE SKIP LOCKED
+                )
+                UPDATE outbox_tasks t
+                SET locked_by = ?,
+                    locked_until = NOW() + INTERVAL '30 seconds',
+                    fencing_token = fencing_token + 1,
+                    updated_at = NOW()
+                FROM cte WHERE t.id = cte.id
+                RETURNING t.id, t.aggregate_id, t.fencing_token, t.retry_count
+                """,
+                (rs, i) -> new ClaimedRefundTask(
+                        UUID.fromString(rs.getString("id")),
+                        UUID.fromString(rs.getString("aggregate_id")),
+                        rs.getLong("fencing_token"),
+                        rs.getInt("retry_count")),
+                workerId);
+        for (ClaimedRefundTask task : escalated) {
+            recoverSingleEscalatedRefund(task, workerId);
+        }
+    }
+
+    public void recoverSingleEscalatedRefund(ClaimedRefundTask task, String ownerId) {
+        Map<String, Object> row = jdbcTemplate.queryForMap(
+                "SELECT order_id, payment_attempt_id, amount_paise, status, provider, currency, processor_ref, external_operation_id, simulate_mode FROM refunds WHERE id = ?",
+                task.refundId());
+        String currentStatus = (String) row.get("status");
+        if ("SUCCEEDED".equals(currentStatus) || "FAILED".equals(currentStatus)) {
+            completeTaskFenced(task.taskId(), ownerId, task.fencingToken());
+            return;
+        }
+
+        UUID paymentId = (UUID) row.get("payment_attempt_id");
+        long amountPaise = ((Number) row.get("amount_paise")).longValue();
+        String expectedProvider = (String) row.get("provider");
+        String expectedCurrency = (String) row.get("currency");
+        String existingRef = (String) row.get("processor_ref");
+        String expectedOpId = (String) row.get("external_operation_id");
+        String simulateMode = (String) row.get("simulate_mode");
+
+        var resp = processor.retrieveRefundStatus(task.refundId());
+        if (resp.status() == PaymentProcessor.NormalizedStatus.UNKNOWN
+                && "HTTP_404".equals(resp.rawDetail())
+                && processor.capabilities().contains(PaymentProcessor.Capability.IDEMPOTENT_REFUND)) {
+            Integer stillOwned = jdbcTemplate.queryForObject("""
+                    SELECT COUNT(*) FROM outbox_tasks
+                    WHERE id = ? AND locked_by = ? AND fencing_token = ? AND locked_until > NOW() AND status = 'ESCALATED'
+                    """, Integer.class, task.taskId(), ownerId, task.fencingToken());
+            if (stillOwned != null && stillOwned == 1) {
+                resp = processor.submitRefund(task.refundId(), paymentId, amountPaise, expectedOpId, simulateMode != null ? simulateMode : "SUCCESS");
+            }
+        }
+
+        boolean validEvidence = validateEvidence(resp, expectedProvider, amountPaise, expectedCurrency, existingRef);
+        if (validEvidence && (resp.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED
+                || resp.status() == PaymentProcessor.NormalizedStatus.FAILED)) {
+            String targetStatus = resp.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED ? "SUCCEEDED" : "FAILED";
+            applyTerminalRefundAndCompleteFenced(task, ownerId, targetStatus, resp.processorRef());
+        } else {
+            String err = validEvidence ? resp.rawDetail() : "REJECTED_REFUND_EVIDENCE";
+            jdbcTemplate.update("""
+                    UPDATE outbox_tasks
+                    SET next_retry_at = NOW() + INTERVAL '30 seconds',
+                        last_error = ?,
+                        locked_by = NULL,
+                        locked_until = NULL,
+                        updated_at = NOW()
+                    WHERE id = ? AND locked_by = ? AND fencing_token = ?
+                    """, err != null ? err.substring(0, Math.min(120, err.length())) : "UNRESOLVED",
+                    task.taskId(), ownerId, task.fencingToken());
+        }
+    }
+
+    public List<ClaimedRefundTask> claimDueRefundTasks(String ownerId, int limit) {
+        return jdbcTemplate.query("""
                 WITH cte AS (
                     SELECT id FROM outbox_tasks
                     WHERE status = 'PENDING'
@@ -30,50 +129,167 @@ public class RefundWorker {
                       AND next_retry_at <= NOW()
                       AND (locked_until IS NULL OR locked_until < NOW())
                     ORDER BY created_at
-                    LIMIT 10
+                    LIMIT ?
                     FOR UPDATE SKIP LOCKED
                 )
                 UPDATE outbox_tasks t
-                SET locked_by = ?, locked_until = NOW() + INTERVAL '30 seconds', updated_at = NOW()
+                SET locked_by = ?,
+                    locked_until = NOW() + INTERVAL '30 seconds',
+                    fencing_token = fencing_token + 1,
+                    updated_at = NOW()
                 FROM cte WHERE t.id = cte.id
-                RETURNING t.aggregate_id
-                """, UUID.class, workerId);
-
-        for (UUID refundId : claimed) {
-            processSingleRefund(refundId);
-        }
+                RETURNING t.id, t.aggregate_id, t.fencing_token, t.retry_count
+                """,
+                (rs, i) -> new ClaimedRefundTask(
+                        UUID.fromString(rs.getString("id")),
+                        UUID.fromString(rs.getString("aggregate_id")),
+                        rs.getLong("fencing_token"),
+                        rs.getInt("retry_count")),
+                limit, ownerId);
     }
 
-    private void processSingleRefund(UUID refundId) {
+    public void processClaimedRefundTask(ClaimedRefundTask task, String ownerId) {
         Map<String, Object> row = jdbcTemplate.queryForMap(
-                "SELECT payment_attempt_id, amount_paise, status FROM refunds WHERE id = ?", refundId);
-        if ("SUCCEEDED".equals(row.get("status"))) {
-            markDone(refundId);
+                "SELECT order_id, payment_attempt_id, amount_paise, status, provider, currency, processor_ref, external_operation_id, submission_started_at, simulate_mode FROM refunds WHERE id = ?",
+                task.refundId());
+        String currentStatus = (String) row.get("status");
+        if ("SUCCEEDED".equals(currentStatus) || "FAILED".equals(currentStatus)) {
+            completeTaskFenced(task.taskId(), ownerId, task.fencingToken());
             return;
         }
+
+        UUID orderId = (UUID) row.get("order_id");
         UUID paymentId = (UUID) row.get("payment_attempt_id");
         long amountPaise = ((Number) row.get("amount_paise")).longValue();
+        String expectedProvider = (String) row.get("provider");
+        String expectedCurrency = (String) row.get("currency");
+        String existingRef = (String) row.get("processor_ref");
+        String simulateMode = (String) row.get("simulate_mode");
 
-        var resp = processor.submitRefund(refundId, paymentId, amountPaise, "SUCCESS");
-        if (resp.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED) {
-            jdbcTemplate.update("UPDATE refunds SET status = 'SUCCEEDED', updated_at = NOW() WHERE id = ?", refundId);
-            markDone(refundId);
-        } else if (resp.status() == PaymentProcessor.NormalizedStatus.FAILED) {
-            jdbcTemplate.update("UPDATE refunds SET status = 'FAILED', updated_at = NOW() WHERE id = ?", refundId);
-            markDone(refundId);
+        int marked = jdbcTemplate.update("""
+                UPDATE refunds r
+                SET submission_started_at = NOW(), status = 'SUBMITTING', updated_at = NOW()
+                WHERE r.id = ? AND r.status IN ('REQUESTED', 'PENDING', 'UNKNOWN') AND r.submission_started_at IS NULL
+                  AND EXISTS (
+                      SELECT 1 FROM outbox_tasks ot
+                      WHERE ot.id = ? AND ot.aggregate_id = r.id
+                        AND ot.locked_by = ? AND ot.fencing_token = ?
+                        AND ot.locked_until > NOW() AND ot.status = 'PENDING'
+                  )
+                """, task.refundId(), task.taskId(), ownerId, task.fencingToken());
+
+        if (marked == 0 && row.get("submission_started_at") == null) {
+            return;
+        }
+
+        String expectedOpId = (String) row.get("external_operation_id");
+        PaymentProcessor.ProcessorResponse resp;
+        if (marked == 1) {
+            resp = processor.submitRefund(task.refundId(), paymentId, amountPaise, expectedOpId, simulateMode != null ? simulateMode : "SUCCESS");
         } else {
-            jdbcTemplate.update("""
-                    UPDATE outbox_tasks
-                    SET retry_count = retry_count + 1, next_retry_at = NOW() + INTERVAL '2 seconds',
-                        locked_by = NULL, locked_until = NULL, updated_at = NOW()
-                    WHERE aggregate_id = ? AND locked_by = ?
-                    """, refundId, workerId);
+            resp = processor.retrieveRefundStatus(task.refundId());
+            if (resp.status() == PaymentProcessor.NormalizedStatus.UNKNOWN
+                    && "HTTP_404".equals(resp.rawDetail())
+                    && processor.capabilities().contains(PaymentProcessor.Capability.IDEMPOTENT_REFUND)) {
+                Integer stillOwned = jdbcTemplate.queryForObject("""
+                        SELECT COUNT(*) FROM outbox_tasks
+                        WHERE id = ? AND locked_by = ? AND fencing_token = ? AND locked_until > NOW() AND status = 'PENDING'
+                        """, Integer.class, task.taskId(), ownerId, task.fencingToken());
+                if (stillOwned != null && stillOwned == 1) {
+                    resp = processor.submitRefund(task.refundId(), paymentId, amountPaise, expectedOpId, simulateMode != null ? simulateMode : "SUCCESS");
+                }
+            }
+        }
+
+        final var finalResp = resp;
+        boolean validEvidence = validateEvidence(finalResp, expectedProvider, amountPaise, expectedCurrency, existingRef);
+        if (validEvidence && (finalResp.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED
+                || finalResp.status() == PaymentProcessor.NormalizedStatus.FAILED)) {
+            String targetStatus = finalResp.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED ? "SUCCEEDED" : "FAILED";
+            applyTerminalRefundAndCompleteFenced(task, ownerId, targetStatus, finalResp.processorRef());
+            return;
+        }
+
+        if (task.retryCount() + 1 >= MAX_RETRIES) {
+            escalateTaskFenced(task.taskId(), ownerId, task.fencingToken(), orderId,
+                    validEvidence ? resp.rawDetail() : "REJECTED_REFUND_EVIDENCE");
+        } else {
+            int backoff = BACKOFF_SECONDS[Math.min(task.retryCount(), BACKOFF_SECONDS.length - 1)];
+            rescheduleTaskFenced(task.taskId(), ownerId, task.fencingToken(), backoff,
+                    validEvidence ? resp.rawDetail() : "REJECTED_REFUND_EVIDENCE");
         }
     }
 
-    private void markDone(UUID refundId) {
-        jdbcTemplate.update(
-                "UPDATE outbox_tasks SET status = 'COMPLETED', locked_by = NULL, locked_until = NULL, updated_at = NOW() WHERE aggregate_id = ?",
-                refundId);
+    private boolean validateEvidence(
+            PaymentProcessor.ProcessorResponse resp,
+            String expectedProvider,
+            long expectedAmount,
+            String expectedCurrency,
+            String existingRef) {
+        if (resp.status() != PaymentProcessor.NormalizedStatus.SUCCEEDED
+                && resp.status() != PaymentProcessor.NormalizedStatus.FAILED) {
+            return true;
+        }
+        if (resp.provider() == null || !resp.provider().equalsIgnoreCase(expectedProvider)) {
+            return false;
+        }
+        if (resp.amountPaise() != expectedAmount || resp.currency() == null || !resp.currency().equalsIgnoreCase(expectedCurrency)) {
+            return false;
+        }
+        if (resp.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED && (resp.processorRef() == null || resp.processorRef().isBlank())) {
+            return false;
+        }
+        return existingRef == null || resp.processorRef() == null || existingRef.equals(resp.processorRef());
+    }
+
+    public void applyTerminalRefundAndCompleteFenced(ClaimedRefundTask task, String ownerId, String targetStatus, String processorRef) {
+        txTemplate.executeWithoutResult(status -> {
+            jdbcTemplate.update("""
+                    UPDATE refunds
+                    SET status = ?, processor_ref = COALESCE(?, processor_ref),
+                        last_verified_status = ?, last_verified_at = NOW(), updated_at = NOW()
+                    WHERE id = ? AND status <> 'SUCCEEDED'
+                    """, targetStatus, processorRef, targetStatus, task.refundId());
+            completeTaskFenced(task.taskId(), ownerId, task.fencingToken());
+        });
+    }
+
+    public int completeTaskFenced(UUID taskId, String ownerId, long fencingToken) {
+        return jdbcTemplate.update("""
+                UPDATE outbox_tasks
+                SET status = 'COMPLETED', locked_by = NULL, locked_until = NULL, updated_at = NOW()
+                WHERE id = ? AND locked_by = ? AND fencing_token = ?
+                """, taskId, ownerId, fencingToken);
+    }
+
+    public int rescheduleTaskFenced(UUID taskId, String ownerId, long fencingToken, int backoffSec, String lastError) {
+        String err = lastError != null ? lastError.substring(0, Math.min(120, lastError.length())) : "UNRESOLVED";
+        return jdbcTemplate.update("""
+                UPDATE outbox_tasks
+                SET retry_count = retry_count + 1,
+                    next_retry_at = NOW() + (? * INTERVAL '1 second'),
+                    last_error = ?,
+                    locked_by = NULL,
+                    locked_until = NULL,
+                    updated_at = NOW()
+                WHERE id = ? AND locked_by = ? AND fencing_token = ?
+                """, backoffSec, err, taskId, ownerId, fencingToken);
+    }
+
+    public void escalateTaskFenced(UUID taskId, String ownerId, long fencingToken, UUID orderId, String detail) {
+        txTemplate.executeWithoutResult(status -> {
+            int updated = jdbcTemplate.update("""
+                    UPDATE outbox_tasks
+                    SET status = 'ESCALATED', last_error = ?, locked_by = NULL, locked_until = NULL, updated_at = NOW()
+                    WHERE id = ? AND locked_by = ? AND fencing_token = ? AND locked_until > NOW() AND status = 'PENDING'
+                    """, detail, taskId, ownerId, fencingToken);
+            if (updated == 1) {
+                jdbcTemplate.update("""
+                        INSERT INTO reconciliation_alerts (id, order_id, alert_type, severity, reason, status)
+                        VALUES (?, ?, 'REFUND_RETRY_EXHAUSTED', 'HIGH', 'Refund outbox retries exhausted; manual/reconciliation check required', 'OPEN')
+                        ON CONFLICT (order_id, alert_type) DO UPDATE SET last_checked_at = NOW()
+                        """, UUID.randomUUID(), orderId);
+            }
+        });
     }
 }

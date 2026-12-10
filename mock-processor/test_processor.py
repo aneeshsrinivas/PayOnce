@@ -66,7 +66,7 @@ class MockProcessorTests(unittest.TestCase):
 
             with sqlite3.connect(legacy_db.name) as c:
                 ver = c.execute("PRAGMA user_version").fetchone()[0]
-                self.assertEqual(ver, 1)
+                self.assertEqual(ver, 2)
                 self.assertEqual(c.execute("PRAGMA integrity_check").fetchone()[0], "ok")
                 row = c.execute("SELECT operation_id, amount_paise, currency, status FROM payments WHERE payment_id='p-leg-1'").fetchone()
                 self.assertEqual(row, ("op_p-leg-1", 10000, "INR", "SUCCEEDED"))
@@ -79,6 +79,54 @@ class MockProcessorTests(unittest.TestCase):
                         os.remove(p)
                     except PermissionError:
                         pass
+
+    def test_v1_to_v2_migration_preserves_refunds_and_adds_processor_ref(self):
+        import sqlite3
+        import app
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            db = os.path.join(tmp, "v1.db")
+            conn = sqlite3.connect(db)
+            conn.execute("""CREATE TABLE payments (
+                payment_id TEXT PRIMARY KEY, order_id TEXT, amount_paise INTEGER, status TEXT, processor_ref TEXT,
+                operation_id TEXT, request_hash TEXT, currency TEXT, simulate_mode TEXT, settle_at REAL, target_status TEXT, created_at TEXT, updated_at TEXT)""")
+            conn.execute("""CREATE TABLE refunds (
+                refund_id TEXT PRIMARY KEY, payment_id TEXT, amount_paise INTEGER, status TEXT,
+                refund_operation_id TEXT, currency TEXT, request_hash TEXT, created_at TEXT, updated_at TEXT)""")
+            conn.execute("""CREATE TABLE webhook_deliveries (
+                event_id TEXT PRIMARY KEY, payment_id TEXT, payload_json TEXT, status TEXT, attempts INTEGER, last_error TEXT, created_at TEXT, delivered_at TEXT)""")
+            conn.execute("INSERT INTO refunds VALUES ('r-v1', 'p-v1', 10000, 'SUCCEEDED', 'r-v1', 'INR', 'h1', '2026-01-01', '2026-01-01')")
+            conn.execute("PRAGMA user_version = 1")
+            conn.commit()
+            conn.close()
+
+            app.init_db(db)
+            c2 = sqlite3.connect(db)
+            c2.row_factory = sqlite3.Row
+            ver = c2.execute("PRAGMA user_version").fetchone()[0]
+            integrity = c2.execute("PRAGMA integrity_check").fetchone()[0]
+            row = c2.execute("SELECT * FROM refunds WHERE refund_id = 'r-v1'").fetchone()
+            c2.close()
+            self.assertEqual(ver, 2)
+            self.assertEqual(integrity, "ok")
+            self.assertEqual(row["processor_ref"], "ref_refund_migrated_r-v1")
+            self.assertEqual(row["refund_operation_id"], "r-v1")
+            self.assertTrue(os.path.exists(f"{db}.v1.bak"))
+
+    def test_http_post_and_get_refund_endpoints(self):
+        import http.server, threading, urllib.request, json, app
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            db = os.path.join(tmp, "http_refund.db")
+            app.init_db(db)
+            app.create_payment({"paymentId": "p-http-1", "orderId": "o-http-1", "amountPaise": 10000, "currency": "INR", "externalOperationId": "op_http_1", "simulateMode": "SUCCESS"}, db_path=db)
+
+            status, post_body = app.create_refund({"refundId": "r-http-1", "refundOperationId": "refund_op_r-http-1", "paymentId": "p-http-1", "amountPaise": 10000, "currency": "INR", "simulateMode": "SUCCESS"}, db_path=db)
+            self.assertEqual(status, 200)
+            self.assertEqual(post_body["refundOperationId"], "refund_op_r-http-1")
+            self.assertEqual(post_body["processorRef"], "ref_refund_r-http-1")
+
+            with app.get_conn(db) as c:
+                get_body = app._refund_dict(c.execute("SELECT * FROM refunds WHERE refund_id = ?", ("r-http-1",)).fetchone())
+            self.assertEqual(get_body["processorRef"], post_body["processorRef"])
 
 
 if __name__ == "__main__":

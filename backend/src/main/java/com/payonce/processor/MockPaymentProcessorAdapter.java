@@ -79,9 +79,15 @@ public class MockPaymentProcessorAdapter implements PaymentProcessor {
 
     @Override
     public ProcessorResponse submitRefund(UUID refundId, UUID paymentId, long amountPaise, String simulateMode) {
+        return submitRefund(refundId, paymentId, amountPaise, "refund_op_" + refundId, simulateMode);
+    }
+
+    @Override
+    public ProcessorResponse submitRefund(UUID refundId, UUID paymentId, long amountPaise, String refundOperationId, String simulateMode) {
         try {
             String body = objectMapper.writeValueAsString(Map.of(
                     "refundId", refundId.toString(),
+                    "refundOperationId", refundOperationId != null ? refundOperationId : refundId.toString(),
                     "paymentId", paymentId.toString(),
                     "amountPaise", amountPaise,
                     "currency", "INR",
@@ -115,7 +121,7 @@ public class MockPaymentProcessorAdapter implements PaymentProcessor {
 
     @Override
     public Set<Capability> capabilities() {
-        return EnumSet.of(Capability.IDEMPOTENT_SUBMIT, Capability.FORCE_SYNC_RETRIEVE, Capability.REFUND);
+        return EnumSet.of(Capability.IDEMPOTENT_SUBMIT, Capability.IDEMPOTENT_REFUND, Capability.FORCE_SYNC_RETRIEVE, Capability.REFUND);
     }
 
     private ProcessorResponse parseResponse(HttpResponse<String> resp) throws Exception {

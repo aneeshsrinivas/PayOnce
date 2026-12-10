@@ -109,8 +109,14 @@ public class OutboxWorker {
                     && !"SUCCEEDED".equals(attempt.getStatus())
                     && !"FAILED".equals(attempt.getStatus())
                     && processor.capabilities().contains(PaymentProcessor.Capability.IDEMPOTENT_SUBMIT)) {
-                resp = processor.submitPayment(attempt.getId(), attempt.getOrderId(), attempt.getAmountPaise(),
-                        attempt.getExternalOperationId(), attempt.getSimulateMode());
+                Integer stillOwned = jdbcTemplate.queryForObject("""
+                        SELECT COUNT(*) FROM outbox_tasks
+                        WHERE id = ? AND locked_by = ? AND fencing_token = ? AND locked_until > NOW() AND status = 'PENDING'
+                        """, Integer.class, task.taskId(), ownerId, task.fencingToken());
+                if (stillOwned != null && stillOwned == 1) {
+                    resp = processor.submitPayment(attempt.getId(), attempt.getOrderId(), attempt.getAmountPaise(),
+                            attempt.getExternalOperationId(), attempt.getSimulateMode());
+                }
             }
         }
 

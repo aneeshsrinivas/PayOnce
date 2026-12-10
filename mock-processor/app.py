@@ -141,6 +141,23 @@ def init_db(db_path: str = DB_PATH):
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_refunds_operation_id ON refunds(refund_operation_id)")
             conn.execute("PRAGMA user_version = 1")
 
+        version = conn.execute("PRAGMA user_version").fetchone()[0]
+        if version < 2:
+            if db_path != ":memory:" and os.path.exists(db_path):
+                with sqlite3.connect(f"{db_path}.v1.bak") as bak_conn:
+                    conn.backup(bak_conn)
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                r_cols = {r["name"] for r in conn.execute("PRAGMA table_info(refunds)").fetchall()}
+                if "processor_ref" not in r_cols:
+                    conn.execute("ALTER TABLE refunds ADD COLUMN processor_ref TEXT")
+                conn.execute("UPDATE refunds SET processor_ref = 'ref_refund_migrated_' || refund_id WHERE processor_ref IS NULL")
+                conn.execute("PRAGMA user_version = 2")
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+
 
 def create_payment(data: dict, db_path: str = DB_PATH) -> tuple[int, dict]:
     pid = data.get("paymentId") or str(uuid.uuid4())
@@ -229,10 +246,11 @@ def create_refund(data: dict, db_path: str = DB_PATH) -> tuple[int, dict]:
                 return 422, {"error": "refund_exceeds_original_amount"}
 
             status = "SUCCEEDED" if mode == "SUCCESS" else ("FAILED" if mode == "FAILURE" else "PENDING")
+            pref = f"ref_refund_{rid}"
             conn.execute("""
-                INSERT INTO refunds (refund_id, refund_operation_id, payment_id, amount_paise, currency, status, request_hash, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (rid, op_id, pid, amount, currency, status, req_hash, now, now))
+                INSERT INTO refunds (refund_id, refund_operation_id, payment_id, amount_paise, currency, status, processor_ref, request_hash, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, (rid, op_id, pid, amount, currency, status, pref, req_hash, now, now))
             row = conn.execute("SELECT * FROM refunds WHERE refund_id = ?", (rid,)).fetchone()
             conn.execute("COMMIT")
             return 200, _refund_dict(row)
@@ -324,6 +342,7 @@ def _refund_dict(r) -> dict:
         "amountPaise": r["amount_paise"],
         "currency": r["currency"],
         "status": r["status"],
+        "processorRef": r["processor_ref"],
         "createdAt": r["created_at"],
         "updatedAt": r["updated_at"],
     }

@@ -5,7 +5,7 @@ import java.util.UUID;
 
 public interface PaymentProcessor {
     enum NormalizedStatus { SUCCEEDED, FAILED, PENDING, UNKNOWN, TEMPORARY_UNAVAILABLE }
-    enum Capability { IDEMPOTENT_SUBMIT, FORCE_SYNC_RETRIEVE, REFUND }
+    enum Capability { IDEMPOTENT_SUBMIT, IDEMPOTENT_REFUND, FORCE_SYNC_RETRIEVE, REFUND }
 
     record ProcessorResponse(
             NormalizedStatus status,
@@ -22,6 +22,9 @@ public interface PaymentProcessor {
     ProcessorResponse retrievePaymentStatus(UUID paymentId);
 
     ProcessorResponse submitRefund(UUID refundId, UUID paymentId, long amountPaise, String simulateMode);
+    default ProcessorResponse submitRefund(UUID refundId, UUID paymentId, long amountPaise, String refundOperationId, String simulateMode) {
+        return submitRefund(refundId, paymentId, amountPaise, simulateMode);
+    }
 
     ProcessorResponse retrieveRefundStatus(UUID refundId);
 

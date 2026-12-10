@@ -103,6 +103,10 @@ public class TransitionEngine {
             return new ObservationResult(ObservationOutcome.REJECTED_EVIDENCE, order.getStatus(), attempt.getStatus(), "External operation ID missing or mismatch");
         }
         if (obs.status() == PaymentProcessor.NormalizedStatus.PENDING) {
+            if (attempt.getProcessorRef() != null && obs.processorRef() != null
+                    && !attempt.getProcessorRef().equals(obs.processorRef())) {
+                return new ObservationResult(ObservationOutcome.REJECTED_EVIDENCE, order.getStatus(), attempt.getStatus(), "Inconsistent processor reference on PENDING");
+            }
             if ("SUCCEEDED".equals(attempt.getStatus()) || "FAILED".equals(attempt.getStatus())) {
                 return new ObservationResult(ObservationOutcome.STALE_IGNORED, order.getStatus(), attempt.getStatus(), "Stale PENDING ignored for terminal attempt");
             }
@@ -138,7 +142,7 @@ public class TransitionEngine {
                 attempt.setStatus("SUCCEEDED");
                 attempt.setProcessorRef(obs.processorRef());
                 attempt.setUpdatedAt(now);
-                attemptRepository.save(attempt);
+                attemptRepository.saveAndFlush(attempt);
                 UUID refundId = refundService.createCorrectiveRefundIfAbsent(order.getId(), attempt.getId(), obs.amountPaise());
                 recordTransition(order.getId(), attempt.getId(), "PAID", "PAID", "DUPLICATE_SUCCESS_DETECTED",
                         obs.source().name(), obs.source().name(), attempt.getId().toString());

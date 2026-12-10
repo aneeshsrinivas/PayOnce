@@ -25,3 +25,9 @@
 - **DEF-062 (Webhook evidence hardening & rollback):** FIXED & TESTED (`WebhookService` removes `"MOCK"` fallback; `webhookRejectsMissingProviderAndInvalidUuid`, `webhookRollsBackOnFailureAndRecoversOnRetry`).
 - **Deployment signing secret guard:** IMPLEMENTED (`WebhookController` `payonce.webhook.require-explicit-secret:false` default-disabled; mandatory deployment enforcement & startup test outstanding).
 - **Outstanding:** Actual process-kill crash scenarios (deferred to benchmark phase), independent SQLite ledger & signed webhook cross-check for the 4 latest runtime scenarios.
+
+## Phase 4B.5 Acceptance Update (2026-12-10)
+- **DEF-070..DEF-073:** FIXED & VERIFIED (SQLite V1->V2 migration `user_version = 2`, `processor_ref` persisted and returned, `refund_op_` operationId transmitted).
+- **DEF-074..DEF-077 (Escalated refund recovery & 30s scheduling):** FIXED & VERIFIED (`RefundWorker.recoverEscalatedRefunds` + `recoverSingleEscalatedRefund` with `next_retry_at` due-time check, `IDEMPOTENT_REFUND` gated `HTTP_404` replay, `validateEvidence`, and 30s backoff).
+- **DEF-078..DEF-082 (Stale port 8080 backend & fencing growth):** RESOLVED (stopped stale `PID 23160`, started updated backend, recovered `3a90bc5a-8b2a-4db3-9e9d-57e2c59f5bb9` to `SUCCEEDED` / `COMPLETED`).
+- **Historical discrepancy:** `b60d2c64-4b5b-4aa6-bed0-37075bd15a80` retains `refund_op_b60d2c64...` in PostgreSQL vs `b60d2c64...` in SQLite (pre-4B.3 legacy contract); preserved without overwriting.
