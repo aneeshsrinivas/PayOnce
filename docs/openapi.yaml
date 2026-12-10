@@ -1,0 +1,102 @@
+openapi: 3.0.3
+info:
+  title: PayOnce Stall Checkout API
+  version: 1.0.0
+  description: Idempotent UPI-style stall checkout sandbox API (INR 20 - 2,000, integer paise).
+paths:
+  /v1/orders:
+    post:
+      summary: Create an order (idempotent via Idempotency-Key)
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [stallId, amountPaise]
+              properties:
+                stallId: { type: string }
+                amountPaise: { type: integer, minimum: 2000, maximum: 200000 }
+      responses:
+        '201': { description: Order created }
+        '200': { description: Existing order returned (idempotent replay) }
+        '422': { description: Idempotency-Key reused with different payload }
+  /v1/orders/{orderId}:
+    get:
+      summary: Get order state and latest payment attempt
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Order status }
+        '404': { description: Order not found }
+  /v1/orders/{orderId}/attempts:
+    post:
+      summary: Create a payment attempt (409 if an active PENDING attempt exists)
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '202': { description: Payment attempt initiated }
+        '409': { description: Active attempt already exists or invalid state }
+  /v1/orders/{orderId}/attempts/{paymentId}/sync:
+    post:
+      summary: Force-sync payment attempt status with processor
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: paymentId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Synced status returned }
+  /v1/webhooks/processor:
+    post:
+      summary: Receive signed processor webhook (idempotent by eventId)
+      parameters:
+        - name: X-Webhook-Signature
+          in: header
+          required: true
+          schema: { type: string }
+        - name: X-Webhook-Timestamp
+          in: header
+          required: true
+          schema: { type: string }
+      responses:
+        '200': { description: Webhook processed or deduplicated }
+        '401': { description: Invalid signature or expired timestamp }
+  /v1/admin/holds/{orderId}/release:
+    post:
+      summary: Release a HELD order (Admin role required)
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Order released to PENDING }
+        '403': { description: Forbidden }
+  /v1/admin/holds/{orderId}/cancel:
+    post:
+      summary: Cancel a HELD order (Admin role required)
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '200': { description: Order cancelled to FAILED }
+        '403': { description: Forbidden }

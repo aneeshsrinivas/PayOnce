@@ -1,0 +1,11 @@
+{
+  "experiment": "E1_IMPROVED",
+  "seed": 42,
+  "n_orders": 100,
+  "initiation_requests": 200,
+  "total_succeeded_payments": 100,
+  "resolved_paid_orders": 100,
+  "double_charged_orders": 0,
+  "gross_duplicate_paise": 0,
+  "duration_seconds": 29.151
+}

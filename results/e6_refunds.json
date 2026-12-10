@@ -1,0 +1,11 @@
+{
+  "experiment": "E6_DUPLICATE_REFUNDS",
+  "n_orders": 20,
+  "injected_duplicates": 20,
+  "completed_refunds": 20,
+  "gross_collected_paise": 400000,
+  "refunded_paise": 200000,
+  "net_collected_paise": 200000,
+  "expected_net_paise": 200000,
+  "duration_seconds": 0.682
+}

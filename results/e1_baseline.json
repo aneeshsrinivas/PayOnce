@@ -1,0 +1,10 @@
+{
+  "experiment": "E1_BASELINE",
+  "seed": 42,
+  "n_orders": 100,
+  "submitted_attempts": 200,
+  "total_succeeded_payments": 200,
+  "double_charged_orders": 100,
+  "gross_duplicate_paise": 1000000,
+  "duration_seconds": 4.627
+}

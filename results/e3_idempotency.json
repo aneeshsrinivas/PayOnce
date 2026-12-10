@@ -1,0 +1,10 @@
+{
+  "experiment": "E3_IDEMPOTENCY_REPLAY",
+  "n_logical_orders": 20,
+  "replays_per_request": 3,
+  "unique_orders_created": 20,
+  "unique_attempts_created": 20,
+  "processor_succeeded_collections": 20,
+  "conflicting_422_responses": 20,
+  "duration_seconds": 5.79
+}

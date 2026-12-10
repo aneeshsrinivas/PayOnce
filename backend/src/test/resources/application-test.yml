@@ -1,0 +1,12 @@
+spring:
+  datasource:
+    url: ${TEST_DATASOURCE_URL:jdbc:postgresql://localhost:5432/payonce_test}
+    username: ${POSTGRES_USER:payonce}
+    password: ${POSTGRES_PASSWORD:payonce_dev_secret}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+    clean-disabled: false

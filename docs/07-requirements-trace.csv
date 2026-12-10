@@ -1,0 +1,19 @@
+Requirement_ID,Use_Case,Design_Element,Code_Module,Test_ID,Experiment_ID,Status
+FR-01,UC1,Order creation + amount check,orders,T-ORD-01,L1,Specified
+FR-02,UC2,Idempotency-Key UNIQUE + request_hash,orders,T-IDEM-01,E3,Specified
+FR-03,UC1,PaymentAttempt + Outbox in 1 TX,attempts/outbox,T-OUTBOX-01,E5,Specified
+FR-04,UC2,GET /v1/orders/{id},orders,T-ORD-02,E4,Specified
+FR-05,UC2,force_sync status poll,attempts/processor,T-POLL-01,E1/E4,Specified
+FR-06,UC5,HMAC verify + event_id UNIQUE,webhooks,T-SEC-01/T-WH-01,E2,Specified
+FR-07,UC5,TransitionEngine SELECT FOR UPDATE,transitions,T-TRANS-01,E2,Specified
+FR-08,UC4,Partial unique index + 409 Conflict,attempts,T-RACE-01,E2,Specified
+FR-09,UC6,Durable Refund task on 2nd success,refunds,T-REF-01,E6,Specified
+FR-10,UC7,30s Recon scan + 60m escalation,reconciliation,T-RECON-01,E4/E5,Specified
+FR-11,UC8,Pre-submission fraud features + ML,fraud,T-FRAUD-01,E7,Specified
+FR-12,UC9,HELD state + Admin release/cancel,admin,T-ADM-01,E7,Specified
+FR-13,O3/O5,Prometheus /actuator/prometheus,observability,T-OBS-01,E4,Specified
+FR-14,Audit,transition_logs append-only table,transitions,T-AUD-01,E2,Specified
+FR-15,UC2,Backoff UI (2/4/8/16/30s + jitter),client,T-UI-01,E4,Specified
+NFR-01,UC2,Timeout -> poll same payment_id,attempts,T-E1,E1,Specified
+NFR-02,UC5,Pessimistic lock vs conditional update,transitions,T-E2,E2,Specified
+NFR-04,UC1,Order create p95 < 300ms (50 VUs),orders,T-L1,L1,Specified
