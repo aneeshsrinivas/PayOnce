@@ -230,4 +230,52 @@ class Phase4ReconciliationAndAccountingIntegrationTest {
         assertThat(refundStatus).isEqualTo("SUCCEEDED");
         assertThat(outboxStatus).isEqualTo("COMPLETED");
     }
+
+    @Test
+    void accountingRejectsStaleOrPartialEntityEvidence() {
+        var order = orderService.createOrGetOrder("stall-4-stale", 10000, "4-st-" + UUID.randomUUID()).order();
+        var att = attemptService.initiateAttempt(order.getId(), "att-" + UUID.randomUUID(), null, "SUCCESS").attempt();
+        transitionEngine.applyPaymentObservation(new PaymentObservation(
+                "MOCK", order.getId(), att.getId(), att.getExternalOperationId(), "ref_st",
+                NormalizedStatus.SUCCEEDED, 10000, "INR", ObservationSource.PAYMENT_SUBMISSION, null, Instant.now(), "c1"));
+
+        jdbcTemplate.update("""
+                INSERT INTO financial_reconciliation_checks (entity_type, entity_id, order_id, outcome, last_checked_at)
+                VALUES ('PAYMENT', ?, ?, 'CONSISTENT', NOW() - INTERVAL '25 hours')
+                ON CONFLICT (entity_type, entity_id) DO UPDATE SET outcome = 'CONSISTENT', last_checked_at = NOW() - INTERVAL '25 hours'
+                """, att.getId(), order.getId());
+
+        var staleSummary = accountingService.computeAndPersist(order.getId());
+        assertThat(staleSummary.classification()).isEqualTo("EVIDENCE_INCOMPLETE");
+
+        jdbcTemplate.update(
+                "UPDATE financial_reconciliation_checks SET last_checked_at = NOW() WHERE entity_type = 'PAYMENT' AND entity_id = ?",
+                att.getId());
+        var freshSummary = accountingService.computeAndPersist(order.getId());
+        assertThat(freshSummary.classification()).isEqualTo("CONSISTENT");
+    }
+
+    @Test
+    void discoveryPersistsAndResetsDurableCursor() {
+        jdbcTemplate.update("UPDATE reconciliation_discovery_state SET next_cursor = '50' WHERE entity_type = 'PAYMENT'");
+        var mockProc = new com.payonce.processor.PaymentProcessor() {
+            @Override public ProcessorResponse submitPayment(UUID p, UUID o, long a, String op, String m) { return null; }
+            @Override public ProcessorResponse retrievePaymentStatus(UUID p) { return null; }
+            @Override public ProcessorResponse submitRefund(UUID r, UUID p, long a, String m) { return null; }
+            @Override public ProcessorResponse retrieveRefundStatus(UUID r) { return null; }
+            @Override public java.util.Set<Capability> capabilities() { return java.util.Set.of(); }
+            @Override public LedgerPage discoverPayments(String cursor, int limit) {
+                assertThat(cursor).isEqualTo("50");
+                return new LedgerPage(java.util.List.of(), "50", false);
+            }
+            @Override public LedgerPage discoverRefunds(String cursor, int limit) {
+                return new LedgerPage(java.util.List.of(), "0", false);
+            }
+        };
+        var worker = new FinancialReconciliationWorker(jdbcTemplate, mockProc, transitionEngine, accountingService);
+        worker.discoverUnknownProcessorTransactions();
+        String resetCursor = jdbcTemplate.queryForObject(
+                "SELECT next_cursor FROM reconciliation_discovery_state WHERE entity_type = 'PAYMENT'", String.class);
+        assertThat(resetCursor).isEqualTo("0");
+    }
 }

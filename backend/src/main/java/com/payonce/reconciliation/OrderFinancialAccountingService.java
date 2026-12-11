@@ -64,12 +64,30 @@ public class OrderFinancialAccountingService {
         Integer openFindings = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM financial_reconciliation_findings WHERE order_id = ? AND status IN ('OPEN', 'RECOVERING', 'MANUAL_REVIEW')",
                 Integer.class, orderId);
-        Integer verifiedChecks = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM financial_reconciliation_checks WHERE order_id = ? AND outcome = 'CONSISTENT'",
-                Integer.class, orderId);
         Integer relevantEntities = jdbc.queryForObject(
                 "SELECT (SELECT COUNT(*) FROM payment_attempts WHERE order_id = ? AND status IN ('SUCCEEDED','PENDING','UNKNOWN','SUBMITTING')) + (SELECT COUNT(*) FROM refunds WHERE order_id = ?)",
                 Integer.class, orderId, orderId);
+        Integer unverifiedPayments = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM payment_attempts p
+                WHERE p.order_id = ? AND p.status IN ('SUCCEEDED','PENDING','UNKNOWN','SUBMITTING')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM financial_reconciliation_checks c
+                      WHERE c.entity_type = 'PAYMENT' AND c.entity_id = p.id AND c.order_id = p.order_id
+                        AND c.outcome = 'CONSISTENT' AND c.last_checked_at >= NOW() - INTERVAL '24 hours'
+                  )
+                """, Integer.class, orderId);
+        Integer unverifiedRefunds = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM refunds r
+                WHERE r.order_id = ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM financial_reconciliation_checks c
+                      WHERE c.entity_type = 'REFUND' AND c.entity_id = r.id AND c.order_id = r.order_id
+                        AND c.outcome = 'CONSISTENT' AND c.last_checked_at >= NOW() - INTERVAL '24 hours'
+                  )
+                """, Integer.class, orderId);
+        boolean allEntitiesFreshlyVerified = relevantEntities != null && relevantEntities > 0
+                && (unverifiedPayments == null || unverifiedPayments == 0)
+                && (unverifiedRefunds == null || unverifiedRefunds == 0);
 
         long net = gross - refunded;
         String classification;
@@ -81,7 +99,7 @@ public class OrderFinancialAccountingService {
             classification = "EVIDENCE_INCOMPLETE";
         } else if ("PENDING".equals(orderStatus) || "NEEDS_RECONCILIATION".equals(orderStatus)) {
             classification = "EVIDENCE_INCOMPLETE";
-        } else if ("PAID".equals(orderStatus) && (verifiedChecks == null || relevantEntities == null || verifiedChecks < relevantEntities || verifiedChecks == 0)) {
+        } else if ("PAID".equals(orderStatus) && !allEntitiesFreshlyVerified) {
             classification = "EVIDENCE_INCOMPLETE";
         } else if (net > expected) {
             classification = "OVERCOLLECTED";
