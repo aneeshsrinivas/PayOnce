@@ -68,3 +68,27 @@
 .ed-footer a:not(.ed-brand){display:block;padding:7px 0}
 @media(max-width:760px){.ed-nav{flex-wrap:wrap;gap:12px}.ed-nav nav{order:3;width:100%;gap:16px;flex-wrap:wrap}.ed-split,.ed-feature,.ed-mosaic{grid-template-columns:1fr;gap:24px}.ed-hero h1{font-size:clamp(44px,10vw,76px)}.ed-wave .ed-button{width:auto}.ed-stats>div{padding:14px 10px;min-height:140px;font-size:12px}.ed-stats .ed-tag{font-size:9px}.ed-mosaic article{min-height:300px}.ed-footer{grid-template-columns:1fr 1fr}.ed-section{padding:44px 5%}.ed-dark{gap:28px}}
 @media(prefers-reduced-motion:reduce){.editorial *{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+
+.editorial{font-family:var(--font-sans);color:#10110d}
+.editorial h1,.editorial h2,.editorial h3{font-family:var(--font-display);letter-spacing:-.055em}
+.ed-button,.ed-light-button,.ed-trace button{border-radius:999px;font-family:var(--font-sans);font-weight:600;letter-spacing:-.02em;min-height:46px}
+.ed-wave .ed-button{top:18px;right:3%;width:auto}
+.ed-footer{grid-template-columns:1.6fr 1fr 1fr}
+.ed-public{min-height:100vh;display:flex;flex-direction:column}
+.ed-public>main{flex:1}
+.ed-public>main>.container{width:min(100%,1180px);padding-inline:clamp(20px,4vw,60px)!important}
+.ed-public>main h1{font-size:clamp(32px,5vw,64px)!important}
+.ed-public .surface{box-shadow:none}
+.ed-public .surface h2{font-size:clamp(20px,2.5vw,32px)}
+.ed-menu,.ed-mobile-links{display:none!important}
+.ed-privacy{background:none;border:0;color:#fff;padding:7px 0;text-align:left}
+.editorial summary{list-style:none;display:flex;justify-content:space-between;gap:12px;font-weight:550}
+.editorial summary::-webkit-details-marker{display:none}
+.editorial summary::after{content:'+';font-size:22px;line-height:1}
+.editorial details[open] summary::after{content:'−'}
+.ed-trace{border-radius:18px}
+.ed-trace input{border-radius:10px}
+.ed-trace .ed-row{font-size:14px;line-height:1.6}
+.ed-trace .ed-row b{color:#d7fa51}
+.ed-section.ed-orange .ed-button{justify-self:end;width:fit-content}
+@media(max-width:760px){.ed-footer{grid-template-columns:1fr 1fr}.ed-footer>div:first-child{grid-column:1/-1}.ed-section.ed-orange .ed-button{justify-self:start}.ed-public .ed-nav>nav[aria-label=Primary]{display:none}.ed-public .ed-menu{display:inline-flex!important;background:transparent;color:white;border:0;padding:10px}.ed-public .ed-mobile-links{display:flex!important;width:100%;order:4;flex-wrap:wrap}.ed-public .ed-nav{gap:8px}}
