@@ -137,8 +137,10 @@ public class MockPaymentProcessorAdapter implements PaymentProcessor {
     private LedgerPage fetchLedgerPage(String path, String cursor, int limit, boolean refund) {
         try {
             String q = "?cursor=" + (cursor != null ? cursor : "0") + "&limit=" + limit;
+            String internalToken = System.getenv().getOrDefault("INTERNAL_LEDGER_TOKEN", "dev_internal_ledger_token_change_me");
             HttpRequest req = HttpRequest.newBuilder()
                     .uri(URI.create(baseUrl + path + q))
+                    .header("X-Internal-Token", internalToken)
                     .timeout(responseTimeout)
                     .GET()
                     .build();

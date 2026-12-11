@@ -394,6 +394,10 @@ class MockProcessorHandler(BaseHTTPRequestHandler):
                     refunds = {r["refund_id"]: _refund_dict(r) for r in conn.execute("SELECT * FROM refunds")}
                 return self._send_json(200, {"payments": payments, "refunds": refunds})
             if self.path.startswith("/internal/ledger/payments") or self.path.startswith("/internal/ledger/refunds"):
+                expected_token = os.environ.get("INTERNAL_LEDGER_TOKEN", "dev_internal_ledger_token_change_me")
+                provided_token = self.headers.get("X-Internal-Token", "")
+                if not provided_token or not hmac.compare_digest(provided_token, expected_token):
+                    return self._send_json(401, {"error": "unauthorized_internal_ledger_access"})
                 from urllib.parse import urlparse, parse_qs
                 parsed = urlparse(self.path)
                 qs = parse_qs(parsed.query)

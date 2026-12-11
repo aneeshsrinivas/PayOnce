@@ -38,3 +38,7 @@
 - **Order-Level Accounting (`OrderFinancialAccountingService`):** Computes integer-paise `expected_amount_paise`, `distinct_collections_count`, `gross_collected_paise`, `successful_refunds_count`, `refunded_paise`, `net_collected_paise`, and `classification` (`CONSISTENT`, `REFUND_OUTSTANDING`, `OVERCOLLECTED`, `UNDERCOLLECTED`, `EVIDENCE_INCOMPLETE`).
 - **Processor Ledger Discovery (`mock-processor/app.py`):** Added `/internal/ledger/payments` and `/internal/ledger/refunds` with bounded pagination (`limit <= 100`, integer `cursor >= 0`).
 - **Acceptance Script (`scripts/verify-phase4.ps1`):** Added PowerShell 5.1 one-command acceptance gate.
+
+## Phase 4 Final Acceptance Update (2026-12-11)
+- **DEF-089..DEF-095:** FIXED & VERIFIED (`V12__remediate_historical_severity_and_claims.sql`, `FinancialReconciliationWorker` severity upsert + `TransitionEngine.ObservationResult` inspection + `discoverUnknownProcessorTransactions()`, `OrderFinancialAccountingService` per-entity positive evidence `verifiedChecks >= relevantEntities`, `X-Internal-Token` auth on `/internal/ledger/*`).
+- **Automated Suites:** Java `50/50` passed (`payonce_test`), Python `10/10` passed, Frontend `vite build` passed.

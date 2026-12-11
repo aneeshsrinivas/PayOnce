@@ -14,3 +14,7 @@
 - **Processor Ledger Discovery Pagination (`/internal/ledger/payments|refunds`):** `PASS` (10/10 Python).
 - **Acceptance Script (`scripts/verify-phase4.ps1`):** `IMPLEMENTED` (execution `NOT TESTED` in this pass).
 - **Full E6 Benchmark & Live Cross-Service DROP Refund:** `NOT TESTED` (deferred).
+
+## Phase 4 Final Traceability Update (2026-12-11)
+- **T02, T03, T04, T06, T07, T12, T13, T14, T15:** `PASS` (`50/50` Java, `10/10` Python, Frontend build, `verify-phase4.ps1` exit `0`).
+- **T01 (`V12`), T05 (`V12` claims), T08, T09, T10, T11:** `IMPLEMENTED` / `NOT TESTED` (deferred).

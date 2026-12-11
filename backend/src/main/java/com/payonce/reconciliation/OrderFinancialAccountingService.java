@@ -64,6 +64,12 @@ public class OrderFinancialAccountingService {
         Integer openFindings = jdbc.queryForObject(
                 "SELECT COUNT(*) FROM financial_reconciliation_findings WHERE order_id = ? AND status IN ('OPEN', 'RECOVERING', 'MANUAL_REVIEW')",
                 Integer.class, orderId);
+        Integer verifiedChecks = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM financial_reconciliation_checks WHERE order_id = ? AND outcome = 'CONSISTENT'",
+                Integer.class, orderId);
+        Integer relevantEntities = jdbc.queryForObject(
+                "SELECT (SELECT COUNT(*) FROM payment_attempts WHERE order_id = ? AND status IN ('SUCCEEDED','PENDING','UNKNOWN','SUBMITTING')) + (SELECT COUNT(*) FROM refunds WHERE order_id = ?)",
+                Integer.class, orderId, orderId);
 
         long net = gross - refunded;
         String classification;
@@ -74,6 +80,8 @@ public class OrderFinancialAccountingService {
         } else if (openFindings != null && openFindings > 0) {
             classification = "EVIDENCE_INCOMPLETE";
         } else if ("PENDING".equals(orderStatus) || "NEEDS_RECONCILIATION".equals(orderStatus)) {
+            classification = "EVIDENCE_INCOMPLETE";
+        } else if ("PAID".equals(orderStatus) && (verifiedChecks == null || relevantEntities == null || verifiedChecks < relevantEntities || verifiedChecks == 0)) {
             classification = "EVIDENCE_INCOMPLETE";
         } else if (net > expected) {
             classification = "OVERCOLLECTED";

@@ -36,3 +36,7 @@
 - **Automated Suites:** Java `44/44` passed (`payonce_test`, V11 applied); Python `10/10` passed (including `test_ledger_pagination_and_invalid_cursor`); Frontend `npm run build` passed.
 - **Historical Refunds Preserved:** `b60d2c64-4b5b-4aa6-bed0-37075bd15a80` and `3a90bc5a-8b2a-4db3-9e9d-57e2c59f5bb9` remain `SUCCEEDED` / `COMPLETED`.
 - **Outstanding (Deferred to Phase 5 / Benchmarks):** Full E6 multi-order benchmark run, cross-process `DROP` refund live run, and `verify-phase4.ps1` end-to-end execution.
+
+## Phase 4 Final Verification Update (2026-12-11)
+- **Full Acceptance Script (`.\scripts\verify-phase4.ps1`):** Exit code `0` (`50/50` Java, `10/10` Python, Frontend build, Flyway `V11`, `0` false-`CONSISTENT` orders, `X-Internal-Token` `401`/`200`).
+- **Live Duplicate & Automatic Refund (`2cf5f152-8384-4ab3-b704-bfa8755ece89`):** `20000` paise gross, `10000` paise refunded (`18f37ee0-70c9-4028-9e3b-98b3d8462775`), `10000` paise net, `0` accepted-payment refunds.

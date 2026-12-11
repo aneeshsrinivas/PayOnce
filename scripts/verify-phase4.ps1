@@ -35,7 +35,7 @@ if ($LASTEXITCODE -ne 0 -or $tables.Trim() -ne "2") { throw "Phase 4 reconciliat
 & curl.exe -sf http://localhost:8090/health | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Mock processor health check failed" }
 
-& curl.exe -sf "http://localhost:8090/internal/ledger/payments?cursor=0&limit=5" | Out-Null
+& curl.exe -sf -H "X-Internal-Token: dev_internal_ledger_token_change_me" "http://localhost:8090/internal/ledger/payments?cursor=0&limit=5" | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "Mock processor discovery endpoint check failed" }
 
 & curl.exe -sf http://localhost:8080/v1/health | Out-Null

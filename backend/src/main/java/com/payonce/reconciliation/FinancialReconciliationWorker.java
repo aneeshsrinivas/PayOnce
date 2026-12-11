@@ -41,6 +41,36 @@ public class FinancialReconciliationWorker {
     public void audit() {
         scan(false);
         scan(true);
+        discoverUnknownProcessorTransactions();
+    }
+
+    public void discoverUnknownProcessorTransactions() {
+        var payPage = processor.discoverPayments("0", 50);
+        for (var item : payPage.items()) {
+            if (item.paymentId() == null) continue;
+            Integer exists = jdbc.queryForObject("SELECT COUNT(*) FROM payment_attempts WHERE id::text = ?", Integer.class, item.paymentId());
+            if (exists == null || exists == 0) {
+                jdbc.update("""
+                        INSERT INTO financial_reconciliation_findings (id, entity_type, entity_id, classification, severity, evidence_summary)
+                        VALUES (?, 'PAYMENT', ?, 'UNKNOWN_PROCESSOR_PAYMENT', 'HIGH', ?)
+                        ON CONFLICT (entity_type, entity_id, classification) WHERE status IN ('OPEN', 'RECOVERING', 'MANUAL_REVIEW')
+                        DO UPDATE SET last_detected_at = NOW(), detection_count = financial_reconciliation_findings.detection_count + 1
+                        """, UUID.randomUUID(), item.paymentId(), "op=" + item.operationId());
+            }
+        }
+        var refPage = processor.discoverRefunds("0", 50);
+        for (var item : refPage.items()) {
+            if (item.refundId() == null) continue;
+            Integer exists = jdbc.queryForObject("SELECT COUNT(*) FROM refunds WHERE id::text = ?", Integer.class, item.refundId());
+            if (exists == null || exists == 0) {
+                jdbc.update("""
+                        INSERT INTO financial_reconciliation_findings (id, entity_type, entity_id, classification, severity, evidence_summary)
+                        VALUES (?, 'REFUND', ?, 'UNKNOWN_PROCESSOR_REFUND', 'HIGH', ?)
+                        ON CONFLICT (entity_type, entity_id, classification) WHERE status IN ('OPEN', 'RECOVERING', 'MANUAL_REVIEW')
+                        DO UPDATE SET last_detected_at = NOW(), detection_count = financial_reconciliation_findings.detection_count + 1
+                        """, UUID.randomUUID(), item.refundId(), "op=" + item.operationId());
+            }
+        }
     }
 
     private void scan(boolean refund) {
@@ -70,6 +100,19 @@ public class FinancialReconciliationWorker {
             ProcessorResponse response = refund ? processor.retrieveRefundStatus(c.id())
                     : processor.retrievePaymentStatus(c.id());
             String outcome = classify(c, response, refund);
+            if ("PROCESSOR_SUCCESS_LOCAL_UNRESOLVED".equals(outcome) && !refund) {
+                var res = transitionEngine.applyPaymentObservation(new PaymentObservation(
+                        response.provider(), c.orderId(), c.id(), response.operationId(), response.processorRef(),
+                        response.status(), response.amountPaise(), response.currency(),
+                        ObservationSource.RECONCILIATION, null, Instant.now(), "reconcile-" + c.id()));
+                outcome = switch (res.outcome()) {
+                    case APPLIED, IDEMPOTENT_NOOP -> "CONSISTENT";
+                    case DUPLICATE_COLLECTION_DETECTED -> "DUPLICATE_COLLECTION_DETECTED";
+                    case REJECTED_EVIDENCE -> "EVIDENCE_MISMATCH";
+                    case STALE_IGNORED -> "STATUS_DIFFERENCE_REVIEW";
+                };
+            }
+
             jdbc.update("""
                     INSERT INTO financial_reconciliation_checks(entity_type, entity_id, order_id, outcome)
                     VALUES (?, ?, ?, ?)
@@ -78,28 +121,20 @@ public class FinancialReconciliationWorker {
                         check_count = financial_reconciliation_checks.check_count + 1
                     """, type, c.id(), c.orderId(), outcome);
 
-            if ("PROCESSOR_SUCCESS_LOCAL_UNRESOLVED".equals(outcome) && !refund) {
-                transitionEngine.applyPaymentObservation(new PaymentObservation(
-                        response.provider(), c.orderId(), c.id(), response.operationId(), response.processorRef(),
-                        response.status(), response.amountPaise(), response.currency(),
-                        ObservationSource.RECONCILIATION, null, Instant.now(), "reconcile-" + c.id()));
-                outcome = "CONSISTENT";
-            }
-
             if ("CONSISTENT".equals(outcome)) {
                 jdbc.update("""
                         UPDATE financial_reconciliation_findings
                         SET status = 'RESOLVED', resolved_at = NOW(), resolution_reason = 'Reconciled consistent'
                         WHERE entity_type = ? AND entity_id = ? AND status IN ('OPEN', 'RECOVERING', 'MANUAL_REVIEW')
                         """, type, c.id().toString());
-            } else if (!"PROCESSOR_UNAVAILABLE".equals(outcome)) {
+            } else {
                 String severity = ("LOCAL_SUCCESS_CONFLICT".equals(outcome) || "EVIDENCE_MISMATCH".equals(outcome)
                         || ("PROCESSOR_NOT_FOUND_REVIEW".equals(outcome) && "SUCCEEDED".equals(c.status()))) ? "HIGH" : "MEDIUM";
                 jdbc.update("""
                         INSERT INTO financial_reconciliation_findings (id, entity_type, entity_id, order_id, classification, severity, evidence_summary)
                         VALUES (?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT (entity_type, entity_id, classification) WHERE status IN ('OPEN', 'RECOVERING', 'MANUAL_REVIEW')
-                        DO UPDATE SET last_detected_at = NOW(), detection_count = financial_reconciliation_findings.detection_count + 1, evidence_summary = EXCLUDED.evidence_summary
+                        DO UPDATE SET last_detected_at = NOW(), detection_count = financial_reconciliation_findings.detection_count + 1, severity = EXCLUDED.severity, evidence_summary = EXCLUDED.evidence_summary
                         """, UUID.randomUUID(), type, c.id().toString(), c.orderId(), outcome, severity, "outcome=" + outcome);
             }
             if (c.orderId() != null) {

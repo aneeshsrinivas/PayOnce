@@ -41,6 +41,8 @@ class Phase4ReconciliationAndAccountingIntegrationTest {
         transitionEngine.applyPaymentObservation(new PaymentObservation(
                 "MOCK", order.getId(), att1.getId(), att1.getExternalOperationId(), "ref_1",
                 NormalizedStatus.SUCCEEDED, 10000, "INR", ObservationSource.PAYMENT_SUBMISSION, null, Instant.now(), "c1"));
+        jdbcTemplate.update("INSERT INTO financial_reconciliation_checks (entity_type, entity_id, order_id, outcome) VALUES ('PAYMENT', ?, ?, 'CONSISTENT')",
+                att1.getId(), order.getId());
 
         var s1 = accountingService.computeAndPersist(order.getId());
         assertThat(s1.classification()).isEqualTo("CONSISTENT");
@@ -59,6 +61,11 @@ class Phase4ReconciliationAndAccountingIntegrationTest {
         assertThat(s2.grossCollectedPaise()).isEqualTo(20000L);
 
         jdbcTemplate.update("UPDATE refunds SET status = 'SUCCEEDED' WHERE order_id = ?", order.getId());
+        jdbcTemplate.update("INSERT INTO financial_reconciliation_checks (entity_type, entity_id, order_id, outcome) VALUES ('PAYMENT', ?, ?, 'CONSISTENT')",
+                att2Id, order.getId());
+        UUID refId = jdbcTemplate.queryForObject("SELECT id FROM refunds WHERE order_id = ?", UUID.class, order.getId());
+        jdbcTemplate.update("INSERT INTO financial_reconciliation_checks (entity_type, entity_id, order_id, outcome) VALUES ('REFUND', ?, ?, 'CONSISTENT')",
+                refId, order.getId());
         var s3 = accountingService.computeAndPersist(order.getId());
         assertThat(s3.classification()).isEqualTo("CONSISTENT");
         assertThat(s3.refundedPaise()).isEqualTo(10000L);
@@ -91,5 +98,69 @@ class Phase4ReconciliationAndAccountingIntegrationTest {
         var s = accountingService.computeAndPersist(order.getId());
         assertThat(s.classification()).isEqualTo("EVIDENCE_INCOMPLETE");
         assertThat(s.classification()).isNotEqualTo("CONSISTENT");
+    }
+
+    @Test
+    void unauditedPaidOrderIsNeverConsistent() {
+        var order = orderService.createOrGetOrder("stall-4-unaud", 10000, "4-unaud-" + UUID.randomUUID()).order();
+        var att = attemptService.initiateAttempt(order.getId(), "att1-" + UUID.randomUUID(), null, "SUCCESS").attempt();
+        transitionEngine.applyPaymentObservation(new PaymentObservation(
+                "MOCK", order.getId(), att.getId(), att.getExternalOperationId(), "ref_1",
+                NormalizedStatus.SUCCEEDED, 10000, "INR", ObservationSource.PAYMENT_SUBMISSION, null, Instant.now(), "c1"));
+
+        var s = accountingService.computeAndPersist(order.getId());
+        assertThat(s.classification()).isEqualTo("EVIDENCE_INCOMPLETE");
+    }
+
+    @Test
+    void partiallyAuditedOrderIsNeverConsistent() {
+        var order = orderService.createOrGetOrder("stall-4-part", 10000, "4-part-" + UUID.randomUUID()).order();
+        var att1 = attemptService.initiateAttempt(order.getId(), "att1-" + UUID.randomUUID(), null, "SUCCESS").attempt();
+        transitionEngine.applyPaymentObservation(new PaymentObservation(
+                "MOCK", order.getId(), att1.getId(), att1.getExternalOperationId(), "ref_1",
+                NormalizedStatus.SUCCEEDED, 10000, "INR", ObservationSource.PAYMENT_SUBMISSION, null, Instant.now(), "c1"));
+        jdbcTemplate.update("INSERT INTO financial_reconciliation_checks (entity_type, entity_id, order_id, outcome) VALUES ('PAYMENT', ?, ?, 'CONSISTENT')",
+                att1.getId(), order.getId());
+
+        UUID att2Id = UUID.randomUUID();
+        jdbcTemplate.update("INSERT INTO payment_attempts (id, order_id, idempotency_key, external_operation_id, processor_ref, amount_paise, status, simulate_mode) VALUES (?, ?, ?, ?, 'ref_2', 10000, 'SUCCEEDED', 'SUCCESS')",
+                att2Id, order.getId(), "k2", "op_2");
+        transitionEngine.applyPaymentObservation(new PaymentObservation(
+                "MOCK", order.getId(), att2Id, "op_2", "ref_2",
+                NormalizedStatus.SUCCEEDED, 10000, "INR", ObservationSource.WEBHOOK, "ev_2", Instant.now(), "c2"));
+        jdbcTemplate.update("UPDATE refunds SET status = 'SUCCEEDED' WHERE order_id = ?", order.getId());
+
+        // Only att1 is audited; att2 and refund are not -> must NOT be CONSISTENT
+        var s = accountingService.computeAndPersist(order.getId());
+        assertThat(s.classification()).isEqualTo("EVIDENCE_INCOMPLETE");
+    }
+
+    @Test
+    void discoveryPersistsUnknownProcessorPaymentAndRefundFindingsWithoutDuplicates() {
+        var mockProc = new com.payonce.processor.PaymentProcessor() {
+            @Override public ProcessorResponse submitPayment(UUID p, UUID o, long a, String op, String m) { return null; }
+            @Override public ProcessorResponse retrievePaymentStatus(UUID p) { return null; }
+            @Override public ProcessorResponse submitRefund(UUID r, UUID p, long a, String m) { return null; }
+            @Override public ProcessorResponse retrieveRefundStatus(UUID r) { return null; }
+            @Override public java.util.Set<Capability> capabilities() { return java.util.Set.of(); }
+            @Override public LedgerPage discoverPayments(String cursor, int limit) {
+                return new LedgerPage(java.util.List.of(new ProcessorResponse(
+                        NormalizedStatus.SUCCEEDED, "MOCK", "op_unk_p", "ref_unk_p", 10000, "INR", "{}", UUID.randomUUID().toString(), null)), null, false);
+            }
+            @Override public LedgerPage discoverRefunds(String cursor, int limit) {
+                return new LedgerPage(java.util.List.of(new ProcessorResponse(
+                        NormalizedStatus.SUCCEEDED, "MOCK", "op_unk_r", "ref_unk_r", 10000, "INR", "{}", UUID.randomUUID().toString(), UUID.randomUUID().toString())), null, false);
+            }
+        };
+        var worker = new FinancialReconciliationWorker(jdbcTemplate, mockProc, transitionEngine, accountingService);
+        worker.discoverUnknownProcessorTransactions();
+        worker.discoverUnknownProcessorTransactions();
+
+        Integer payFindings = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM financial_reconciliation_findings WHERE classification = 'UNKNOWN_PROCESSOR_PAYMENT'", Integer.class);
+        Integer refFindings = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM financial_reconciliation_findings WHERE classification = 'UNKNOWN_PROCESSOR_REFUND'", Integer.class);
+        assertThat(payFindings).isEqualTo(1);
+        assertThat(refFindings).isEqualTo(1);
     }
 }
