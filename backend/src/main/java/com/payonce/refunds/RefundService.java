@@ -26,7 +26,7 @@ public class RefundService {
     @Transactional
     public UUID createCorrectiveRefundIfAbsent(UUID orderId, UUID duplicateAttemptId, long amountPaise) {
         List<Map<String, Object>> orders = jdbcTemplate.queryForList(
-                "SELECT id, status, accepted_attempt_id, currency FROM orders WHERE id = ? FOR UPDATE",
+                "SELECT id, status, accepted_attempt_id, currency, amount_paise FROM orders WHERE id = ? FOR UPDATE",
                 orderId);
         if (orders.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Order not found for refund");
@@ -41,7 +41,7 @@ public class RefundService {
         }
 
         List<Map<String, Object>> attempts = jdbcTemplate.queryForList(
-                "SELECT id, order_id, status, amount_paise, external_operation_id FROM payment_attempts WHERE id = ?",
+                "SELECT id, order_id, status, amount_paise, external_operation_id, processor_ref FROM payment_attempts WHERE id = ?",
                 duplicateAttemptId);
         if (attempts.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Duplicate attempt not found");
@@ -52,6 +52,19 @@ public class RefundService {
                 || ((Number) att.get("amount_paise")).longValue() != amountPaise
                 || att.get("external_operation_id") == null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Attempt is not eligible for corrective refund");
+        }
+
+        Map<String, Object> accepted = jdbcTemplate.queryForMap(
+                "SELECT order_id, status, amount_paise, external_operation_id, processor_ref FROM payment_attempts WHERE id = ?",
+                acceptedAttemptId);
+        if (!orderId.equals(accepted.get("order_id")) || !"SUCCEEDED".equals(accepted.get("status"))
+                || amountPaise != ((Number) order.get("amount_paise")).longValue()
+                || amountPaise != ((Number) accepted.get("amount_paise")).longValue()
+                || !"INR".equals(order.get("currency"))
+                || accepted.get("external_operation_id") == null
+                || accepted.get("external_operation_id").equals(att.get("external_operation_id"))
+                || (accepted.get("processor_ref") != null && accepted.get("processor_ref").equals(att.get("processor_ref")))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Distinct corrective collection not established");
         }
 
         UUID refundId = UUID.randomUUID();

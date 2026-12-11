@@ -95,7 +95,7 @@ public class RefundWorker {
                     SELECT COUNT(*) FROM outbox_tasks
                     WHERE id = ? AND locked_by = ? AND fencing_token = ? AND locked_until > NOW() AND status = 'ESCALATED'
                     """, Integer.class, task.taskId(), ownerId, task.fencingToken());
-            if (stillOwned != null && stillOwned == 1) {
+            if (stillOwned != null && stillOwned == 1 && eligibleForSubmission(task, ownerId)) {
                 resp = processor.submitRefund(task.refundId(), paymentId, amountPaise, expectedOpId, simulateMode != null ? simulateMode : "SUCCESS");
             }
         }
@@ -184,7 +184,7 @@ public class RefundWorker {
 
         String expectedOpId = (String) row.get("external_operation_id");
         PaymentProcessor.ProcessorResponse resp;
-        if (marked == 1) {
+        if (marked == 1 && eligibleForSubmission(task, ownerId)) {
             resp = processor.submitRefund(task.refundId(), paymentId, amountPaise, expectedOpId, simulateMode != null ? simulateMode : "SUCCESS");
         } else {
             resp = processor.retrieveRefundStatus(task.refundId());
@@ -195,7 +195,7 @@ public class RefundWorker {
                         SELECT COUNT(*) FROM outbox_tasks
                         WHERE id = ? AND locked_by = ? AND fencing_token = ? AND locked_until > NOW() AND status = 'PENDING'
                         """, Integer.class, task.taskId(), ownerId, task.fencingToken());
-                if (stillOwned != null && stillOwned == 1) {
+                if (stillOwned != null && stillOwned == 1 && eligibleForSubmission(task, ownerId)) {
                     resp = processor.submitRefund(task.refundId(), paymentId, amountPaise, expectedOpId, simulateMode != null ? simulateMode : "SUCCESS");
                 }
             }
@@ -218,6 +218,51 @@ public class RefundWorker {
             rescheduleTaskFenced(task.taskId(), ownerId, task.fencingToken(), backoff,
                     validEvidence ? resp.rawDetail() : "REJECTED_REFUND_EVIDENCE");
         }
+    }
+
+    // Read-only eligibility checks; no database locks are held across processor calls.
+    private boolean eligibleForSubmission(ClaimedRefundTask task, String ownerId) {
+        var rows = jdbcTemplate.queryForList("""
+                SELECT r.payment_attempt_id, r.amount_paise, r.currency,
+                       d.external_operation_id AS duplicate_op, d.processor_ref AS duplicate_ref,
+                       a.id AS accepted_id, a.external_operation_id AS accepted_op, a.processor_ref AS accepted_ref
+                FROM refunds r JOIN orders o ON o.id = r.order_id
+                JOIN payment_attempts d ON d.id = r.payment_attempt_id AND d.order_id = o.id
+                JOIN payment_attempts a ON a.id = o.accepted_attempt_id AND a.order_id = o.id
+                WHERE r.id = ? AND r.reason = 'DUPLICATE_SUCCESS' AND o.status = 'PAID'
+                  AND r.status IN ('REQUESTED','SUBMITTING','PENDING','UNKNOWN')
+                  AND d.id <> a.id AND d.status = 'SUCCEEDED' AND a.status = 'SUCCEEDED'
+                  AND r.amount_paise = d.amount_paise AND r.amount_paise = a.amount_paise
+                  AND r.amount_paise = o.amount_paise AND r.currency = o.currency
+                  AND d.external_operation_id <> a.external_operation_id
+                  AND d.processor_ref <> a.processor_ref
+                """, task.refundId());
+        if (rows.size() != 1) return false;
+        var row = rows.getFirst();
+        long amount = ((Number) row.get("amount_paise")).longValue();
+        String currency = (String) row.get("currency");
+        UUID duplicate = (UUID) row.get("payment_attempt_id");
+        UUID accepted = (UUID) row.get("accepted_id");
+        if (!matchesCollection(processor.retrievePaymentStatus(duplicate), duplicate, amount, currency,
+                (String) row.get("duplicate_op"), (String) row.get("duplicate_ref"))
+                || !matchesCollection(processor.retrievePaymentStatus(accepted), accepted, amount, currency,
+                (String) row.get("accepted_op"), (String) row.get("accepted_ref"))) return false;
+        Integer owned = jdbcTemplate.queryForObject("""
+                SELECT COUNT(*) FROM outbox_tasks t JOIN refunds r ON r.id = t.aggregate_id
+                WHERE t.id = ? AND r.id = ? AND t.locked_by = ? AND t.fencing_token = ?
+                  AND t.locked_until > NOW() AND t.status IN ('PENDING','ESCALATED')
+                  AND r.status IN ('REQUESTED','SUBMITTING','PENDING','UNKNOWN')
+                """, Integer.class, task.taskId(), task.refundId(), ownerId, task.fencingToken());
+        return owned != null && owned == 1;
+    }
+
+    static boolean matchesCollection(PaymentProcessor.ProcessorResponse response, UUID id, long amount,
+                                     String currency, String operation, String reference) {
+        return response.status() == PaymentProcessor.NormalizedStatus.SUCCEEDED
+                && "MOCK".equals(response.provider()) && id.toString().equals(response.paymentId())
+                && operation != null && !operation.isBlank() && operation.equals(response.operationId())
+                && reference != null && !reference.isBlank() && reference.equals(response.processorRef())
+                && amount == response.amountPaise() && currency != null && currency.equals(response.currency());
     }
 
     private boolean validateEvidence(

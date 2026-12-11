@@ -267,4 +267,31 @@ class Phase4BRefundEngineIntegrationTest {
         long fenceAfter = jdbcTemplate.queryForObject("SELECT fencing_token FROM outbox_tasks WHERE id = ?", Long.class, claimed.taskId());
         assertThat(fenceAfter).isEqualTo(fenceBefore);
     }
+    @Test
+    void sameProcessorReferenceCannotCreateCorrectiveRefund() {
+        var order = orderService.createOrGetOrder("stall-same-ref", 5000, UUID.randomUUID().toString()).order();
+        var accepted = attemptService.initiateAttempt(order.getId(), UUID.randomUUID().toString(), null, "SUCCESS").attempt();
+        transitionEngine.applyPaymentObservation(new PaymentObservation(
+                "MOCK", order.getId(), accepted.getId(), accepted.getExternalOperationId(), "shared-ref",
+                NormalizedStatus.SUCCEEDED, 5000, "INR", ObservationSource.PAYMENT_SUBMISSION, null, Instant.now(), "c1"));
+        UUID duplicate = UUID.randomUUID();
+        jdbcTemplate.update("INSERT INTO payment_attempts (id, order_id, idempotency_key, external_operation_id, processor_ref, amount_paise, status, simulate_mode) VALUES (?, ?, ?, ?, 'shared-ref', 5000, 'SUCCEEDED', 'SUCCESS')",
+                duplicate, order.getId(), "duplicate", "op_" + duplicate);
+        assertThatThrownBy(() -> refundService.createCorrectiveRefundIfAbsent(order.getId(), duplicate, 5000))
+                .isInstanceOf(ResponseStatusException.class);
+        assertThat(jdbcTemplate.queryForObject("SELECT COUNT(*) FROM refunds WHERE order_id = ?", Integer.class, order.getId())).isZero();
+    }
+
+    @Test
+    void collectionEvidenceRequiresExactIdentityAndAmount() {
+        UUID id = UUID.randomUUID();
+        var response = new com.payonce.processor.PaymentProcessor.ProcessorResponse(
+                NormalizedStatus.SUCCEEDED, "MOCK", "op", "ref", 5000, "INR", "ok", null, id.toString());
+        assertThat(RefundWorker.matchesCollection(response, id, 5000, "INR", "op", "ref")).isTrue();
+        assertThat(RefundWorker.matchesCollection(response, UUID.randomUUID(), 5000, "INR", "op", "ref")).isFalse();
+        assertThat(RefundWorker.matchesCollection(response, id, 4000, "INR", "op", "ref")).isFalse();
+        assertThat(RefundWorker.matchesCollection(response, id, 5000, "USD", "op", "ref")).isFalse();
+        assertThat(RefundWorker.matchesCollection(response, id, 5000, "INR", "wrong", "ref")).isFalse();
+        assertThat(RefundWorker.matchesCollection(response, id, 5000, "INR", "op", "wrong")).isFalse();
+    }
 }
