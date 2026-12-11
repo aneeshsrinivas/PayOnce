@@ -43,7 +43,7 @@ function DashboardShell({ title, children }: { title: string; children: React.Re
               style={{
                 padding: '8px 12px',
                 borderRadius: 'var(--radius-sm)',
-                background: loc.pathname === to ? 'rgba(36, 91, 255, 0.22)' : 'transparent',
+                background: loc.pathname === to ? 'rgba(240, 68, 5, 0.25)' : 'transparent',
                 color: loc.pathname === to ? '#FFFFFF' : '#CBD5E1',
                 fontSize: '0.9rem',
                 fontWeight: 500,
@@ -73,7 +73,7 @@ function DashboardShell({ title, children }: { title: string; children: React.Re
         </header>
 
         {drawerOpen && (
-          <nav style={{ background: 'var(--bg-ink)', color: '#fff', padding: 16, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <nav className="dash-mobile-nav" style={{ background: 'var(--bg-ink)', color: '#fff', padding: 16, display: 'flex', flexDirection: 'column', gap: 8 }}>
             {links.map(([to, label]) => (
               <Link key={to} to={to} onClick={() => setDrawerOpen(false)} style={{ padding: '6px 8px' }}>{label}</Link>
             ))}
@@ -142,7 +142,7 @@ export function DashboardOverviewPage() {
 export function OrdersPage() {
   const { notify } = useToast();
   const [orders, setOrders] = useState<any[]>([]);
-  const [amountRupees, setAmountRupees] = useState('100');
+  const [amountRupees, setAmountRupees] = useState('749.50');
   const [stallId, setStallId] = useState('stall-1');
   const [lastCheckoutUrl, setLastCheckoutUrl] = useState('');
 
@@ -173,7 +173,7 @@ export function OrdersPage() {
       <PageMeta title="Orders — PayOnce" description="Manage sandbox orders." noindex />
       <form onSubmit={createOrder} className="surface" style={{ padding: 18, marginBottom: 20, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
         <label>Stall ID <input value={stallId} onChange={(e) => setStallId(e.target.value)} style={{ display: 'block', padding: 8, marginTop: 4 }} /></label>
-        <label>Amount (INR) <input type="number" min="20" max="2000" value={amountRupees} onChange={(e) => setAmountRupees(e.target.value)} style={{ display: 'block', padding: 8, marginTop: 4 }} /></label>
+        <label>Amount (INR) <input type="number" min="20" max="2000" step="0.01" value={amountRupees} onChange={(e) => setAmountRupees(e.target.value)} style={{ display: 'block', padding: 8, marginTop: 4 }} /></label>
         <button type="submit" className="btn btn-primary">Create order</button>
       </form>
       {lastCheckoutUrl && (
