@@ -15,6 +15,29 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: 500ms
+
+payonce:
+  security:
+    jwt-secret: ${PAYONCE_JWT_SECRET:dev-only-jwt-secret-key-at-least-32-bytes-long-2026}
+    jwt-issuer: ${PAYONCE_JWT_ISSUER:payonce}
+    jwt-audience: ${PAYONCE_JWT_AUDIENCE:payonce-api}
+    access-token-ttl-seconds: ${PAYONCE_ACCESS_TOKEN_TTL_SECONDS:900}
+    refresh-token-ttl-seconds: ${PAYONCE_REFRESH_TOKEN_TTL_SECONDS:604800}
+    trusted-proxies: ${PAYONCE_TRUSTED_PROXIES:127.0.0.1,::1}
+  rate-limit:
+    enabled: ${PAYONCE_RATE_LIMIT_ENABLED:true}
+    login-per-min: ${PAYONCE_RL_LOGIN_PER_MIN:5}
+    register-per-min: ${PAYONCE_RL_REGISTER_PER_MIN:5}
+    refresh-per-min: ${PAYONCE_RL_REFRESH_PER_MIN:10}
+    checkout-per-min: ${PAYONCE_RL_CHECKOUT_PER_MIN:20}
+    merchant-per-min: ${PAYONCE_RL_MERCHANT_PER_MIN:120}
+    admin-per-min: ${PAYONCE_RL_ADMIN_PER_MIN:120}
 
 management:
   endpoints:

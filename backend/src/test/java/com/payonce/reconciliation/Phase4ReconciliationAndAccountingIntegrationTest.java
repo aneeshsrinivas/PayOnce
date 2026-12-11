@@ -278,4 +278,29 @@ class Phase4ReconciliationAndAccountingIntegrationTest {
                 "SELECT next_cursor FROM reconciliation_discovery_state WHERE entity_type = 'PAYMENT'", String.class);
         assertThat(resetCursor).isEqualTo("0");
     }
+
+    @Test
+    void expiredCheckClaimIsRejectedWithoutReclaim() {
+        UUID entityId = UUID.randomUUID();
+        var order = orderService.createOrGetOrder("stall-exp", 10000, "exp-" + UUID.randomUUID()).order();
+        jdbcTemplate.update("INSERT INTO financial_reconciliation_checks (entity_type, entity_id, order_id, outcome, last_checked_at) VALUES ('PAYMENT', ?, ?, 'PENDING', NOW() - INTERVAL '1 hour')",
+                entityId, order.getId());
+        var worker = new FinancialReconciliationWorker(jdbcTemplate, null, transitionEngine, accountingService);
+        var claims = worker.claimChecks("rw-exp", "PAYMENT", 1);
+        assertThat(claims).hasSize(1);
+        jdbcTemplate.update("UPDATE financial_reconciliation_checks SET locked_until = NOW() - INTERVAL '1 second' WHERE entity_type = 'PAYMENT' AND entity_id = ?", entityId);
+        int updated = worker.completeCheckFenced("PAYMENT", entityId, "CONSISTENT", "rw-exp", claims.getFirst().fencingToken());
+        assertThat(updated).isZero();
+    }
+
+    @Test
+    void targetedRefundClaimDoesNotStealActiveUnexpiredClaim() {
+        UUID refundId = UUID.randomUUID();
+        UUID taskId = UUID.randomUUID();
+        jdbcTemplate.update("""
+                INSERT INTO outbox_tasks (id, aggregate_type, aggregate_id, task_type, payload, status, locked_by, locked_until, fencing_token)
+                VALUES (?, 'REFUND', ?, 'EXECUTE_REFUND', '{}'::jsonb, 'PENDING', 'other-worker', NOW() + INTERVAL '30 seconds', 1)
+                """, taskId, refundId);
+        assertThat(refundWorker.claimRefundTaskById("recon-worker", refundId)).isEmpty();
+    }
 }

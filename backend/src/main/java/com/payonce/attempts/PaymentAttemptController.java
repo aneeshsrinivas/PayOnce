@@ -1,19 +1,35 @@
 package com.payonce.attempts;
 
+import com.payonce.security.CheckoutTokenService;
+import com.payonce.security.MerchantContext;
 import java.util.Map;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.authentication.AnonymousAuthenticationToken;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/v1/orders/{orderId}/attempts")
 public class PaymentAttemptController {
 
     private final PaymentAttemptService attemptService;
+    private final JdbcTemplate jdbc;
+    private final MerchantContext merchantContext;
+    private final CheckoutTokenService checkoutTokenService;
 
-    public PaymentAttemptController(PaymentAttemptService attemptService) {
+    public PaymentAttemptController(
+            PaymentAttemptService attemptService,
+            JdbcTemplate jdbc,
+            MerchantContext merchantContext,
+            CheckoutTokenService checkoutTokenService) {
         this.attemptService = attemptService;
+        this.jdbc = jdbc;
+        this.merchantContext = merchantContext;
+        this.checkoutTokenService = checkoutTokenService;
     }
 
     public record CreateAttemptRequest(String payerHash, String simulateMode) {}
@@ -22,7 +38,24 @@ public class PaymentAttemptController {
     public ResponseEntity<Map<String, Object>> createAttempt(
             @PathVariable UUID orderId,
             @RequestHeader(value = "Idempotency-Key", required = false) String idempotencyKey,
+            @RequestHeader(value = "X-Checkout-Token", required = false) String checkoutToken,
+            Authentication auth,
             @RequestBody(required = false) CreateAttemptRequest req) {
+        if (auth != null && auth.isAuthenticated() && !(auth instanceof AnonymousAuthenticationToken)) {
+            UUID merchantId = merchantContext.requireMerchantId(auth);
+            var owners = jdbc.queryForList("SELECT merchant_id FROM orders WHERE id = ?", orderId);
+            if (owners.isEmpty() || !merchantId.equals(owners.getFirst().get("merchant_id"))) {
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Order not found");
+            }
+        } else {
+            if (checkoutToken == null || checkoutToken.isBlank()) {
+                throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Checkout token required");
+            }
+            if (!checkoutTokenService.isValidForOrder(orderId, checkoutToken)) {
+                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Invalid or expired checkout token");
+            }
+        }
+
         String payerHash = req != null ? req.payerHash() : null;
         String simMode = req != null ? req.simulateMode() : null;
         var res = attemptService.initiateAttempt(orderId, idempotencyKey, payerHash, simMode);

@@ -291,11 +291,40 @@ public class RefundWorker {
         return existingRef == null || resp.processorRef() == null || existingRef.equals(resp.processorRef());
     }
 
-    public void applyTerminalRefundAndCompleteFenced(ClaimedRefundTask task, String ownerId, String targetStatus, String processorRef) {
-        txTemplate.executeWithoutResult(status -> {
+    public java.util.Optional<ClaimedRefundTask> claimRefundTaskById(String ownerId, UUID refundId) {
+        var rows = jdbcTemplate.query("""
+                WITH cte AS (
+                    SELECT id FROM outbox_tasks
+                    WHERE aggregate_type = 'REFUND'
+                      AND aggregate_id = ?
+                      AND status IN ('PENDING', 'ESCALATED')
+                      AND (locked_until IS NULL OR locked_until < NOW())
+                    ORDER BY created_at ASC
+                    LIMIT 1
+                    FOR UPDATE SKIP LOCKED
+                )
+                UPDATE outbox_tasks t
+                SET locked_by = ?,
+                    locked_until = NOW() + INTERVAL '30 seconds',
+                    fencing_token = fencing_token + 1,
+                    updated_at = NOW()
+                FROM cte WHERE t.id = cte.id
+                RETURNING t.id, t.aggregate_id, t.fencing_token, t.retry_count
+                """,
+                (rs, i) -> new ClaimedRefundTask(
+                        UUID.fromString(rs.getString("id")),
+                        UUID.fromString(rs.getString("aggregate_id")),
+                        rs.getLong("fencing_token"),
+                        rs.getInt("retry_count")),
+                refundId, ownerId);
+        return rows.stream().findFirst();
+    }
+
+    public boolean applyTerminalRefundAndCompleteFenced(ClaimedRefundTask task, String ownerId, String targetStatus, String processorRef) {
+        Boolean completed = txTemplate.execute(status -> {
             if (completeTaskFenced(task.taskId(), ownerId, task.fencingToken()) != 1) {
                 status.setRollbackOnly();
-                return;
+                return false;
             }
             jdbcTemplate.update("""
                     UPDATE refunds
@@ -303,7 +332,9 @@ public class RefundWorker {
                         last_verified_status = ?, last_verified_at = NOW(), updated_at = NOW()
                     WHERE id = ? AND status <> 'SUCCEEDED'
                     """, targetStatus, processorRef, targetStatus, task.refundId());
+            return true;
         });
+        return Boolean.TRUE.equals(completed);
     }
 
     public int completeTaskFenced(UUID taskId, String ownerId, long fencingToken) {

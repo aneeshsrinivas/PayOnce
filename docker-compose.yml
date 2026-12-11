@@ -29,11 +29,27 @@ services:
     volumes:
       - mockdata:/data
     ports:
-      - "${MOCK_PROCESSOR_PORT:-8090}:8090"
+      - "127.0.0.1:${MOCK_PROCESSOR_PORT:-8090}:8090"
     deploy:
       resources:
         limits:
           memory: 128M
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: payonce-redis
+    command: ["redis-server", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
 
 volumes:
   pgdata:

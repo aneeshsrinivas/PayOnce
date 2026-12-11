@@ -90,7 +90,7 @@ public class FinancialReconciliationWorker {
                 UPDATE financial_reconciliation_checks
                 SET outcome = ?, last_checked_at = NOW(), check_count = check_count + 1,
                     locked_by = NULL, locked_until = NULL
-                WHERE entity_type = ? AND entity_id = ? AND locked_by = ? AND fencing_token = ?
+                WHERE entity_type = ? AND entity_id = ? AND locked_by = ? AND fencing_token = ? AND locked_until > NOW()
                 """, outcome, entityType, entityId, ownerId, fencingToken);
     }
 
@@ -195,33 +195,40 @@ public class FinancialReconciliationWorker {
 
             ProcessorResponse response = refund ? processor.retrieveRefundStatus(c.id())
                     : processor.retrievePaymentStatus(c.id());
-            String outcome = classify(c, response, refund);
-            if ("PROCESSOR_SUCCESS_LOCAL_UNRESOLVED".equals(outcome) && refund && refundWorker != null) {
-                var claimedTasks = refundWorker.claimDueRefundTasks(workerId, 10);
-                for (var claimedTask : claimedTasks) {
-                    if (claimedTask.refundId().equals(c.id())) {
-                        refundWorker.applyTerminalRefundAndCompleteFenced(claimedTask, workerId, "SUCCEEDED", response.processorRef());
-                        outcome = "CONSISTENT";
-                        break;
-                    }
-                }
-            }
+            String initialOutcome = classify(c, response, refund);
 
-            if ("PROCESSOR_SUCCESS_LOCAL_UNRESOLVED".equals(outcome) && !refund) {
-                var res = transitionEngine.applyPaymentObservation(new PaymentObservation(
-                        response.provider(), c.orderId(), c.id(), response.operationId(), response.processorRef(),
-                        response.status(), response.amountPaise(), response.currency(),
-                        ObservationSource.RECONCILIATION, null, Instant.now(), "reconcile-" + c.id()));
-                outcome = switch (res.outcome()) {
-                    case APPLIED, IDEMPOTENT_NOOP -> "CONSISTENT";
-                    case DUPLICATE_COLLECTION_DETECTED -> "DUPLICATE_COLLECTION_DETECTED";
-                    case REJECTED_EVIDENCE -> "EVIDENCE_MISMATCH";
-                    case STALE_IGNORED -> "STATUS_DIFFERENCE_REVIEW";
-                };
-            }
-
-            final String finalOutcome = outcome;
             Runnable persist = () -> {
+                Integer owned = jdbc.queryForObject("""
+                        SELECT COUNT(*) FROM financial_reconciliation_checks
+                        WHERE entity_type = ? AND entity_id = ? AND locked_by = ? AND fencing_token = ? AND locked_until > NOW()
+                        """, Integer.class, type, c.id(), workerId, claim.fencingToken());
+                if (owned == null || owned == 0) {
+                    return;
+                }
+
+                String finalOutcome = initialOutcome;
+                if ("PROCESSOR_SUCCESS_LOCAL_UNRESOLVED".equals(finalOutcome) && refund && refundWorker != null) {
+                    var claimedOpt = refundWorker.claimRefundTaskById(workerId, c.id());
+                    if (claimedOpt.isPresent()) {
+                        boolean completed = refundWorker.applyTerminalRefundAndCompleteFenced(
+                                claimedOpt.get(), workerId, "SUCCEEDED", response.processorRef());
+                        if (completed) {
+                            finalOutcome = "CONSISTENT";
+                        }
+                    }
+                } else if ("PROCESSOR_SUCCESS_LOCAL_UNRESOLVED".equals(finalOutcome) && !refund) {
+                    var res = transitionEngine.applyPaymentObservation(new PaymentObservation(
+                            response.provider(), c.orderId(), c.id(), response.operationId(), response.processorRef(),
+                            response.status(), response.amountPaise(), response.currency(),
+                            ObservationSource.RECONCILIATION, null, Instant.now(), "reconcile-" + c.id()));
+                    finalOutcome = switch (res.outcome()) {
+                        case APPLIED, IDEMPOTENT_NOOP -> "CONSISTENT";
+                        case DUPLICATE_COLLECTION_DETECTED -> "DUPLICATE_COLLECTION_DETECTED";
+                        case REJECTED_EVIDENCE -> "EVIDENCE_MISMATCH";
+                        case STALE_IGNORED -> "STATUS_DIFFERENCE_REVIEW";
+                    };
+                }
+
                 int updated = completeCheckFenced(type, c.id(), finalOutcome, workerId, claim.fencingToken());
                 if (updated == 0) {
                     return;

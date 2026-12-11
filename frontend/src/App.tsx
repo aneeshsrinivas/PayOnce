@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 const API = import.meta.env.VITE_API_BASE_URL || "http://localhost:8080";
 const KEY = "payonce_active_checkout";
 const pending = new Set(["PENDING", "NEEDS_RECONCILIATION", "INITIATED", "SUBMITTING", "UNKNOWN"]);
-type Checkout = { orderIdempotencyKey: string; orderId: string | null; attemptIdempotencyKey: string | null; amountPaise: number; submissionUncertain?: boolean };
+type Checkout = { orderIdempotencyKey: string; orderId: string | null; checkoutToken?: string | null; attemptIdempotencyKey: string | null; amountPaise: number; submissionUncertain?: boolean };
 type Order = { orderId: string; status: string; amountPaise: number; paymentAllowed: boolean; retryAllowed: boolean };
 function load(): Checkout | null {
   const raw = localStorage.getItem(KEY);
@@ -23,8 +23,11 @@ async function request(path: string, init?: RequestInit) {
     return { res, data };
   } finally { window.clearTimeout(timer); }
 }
-async function getOrder(id: string): Promise<Order> {
-  const { res, data } = await request(`/v1/orders/${id}`);
+async function getOrder(id: string, checkoutToken?: string | null): Promise<Order> {
+  const headers: Record<string, string> = {};
+  if (checkoutToken) headers["X-Checkout-Token"] = checkoutToken;
+  const { res, data } = await request(`/v1/orders/${id}`, { headers });
+  if (res.status === 429) throw new Error(`Rate limited. Retry after ${res.headers.get("Retry-After") || "a few"}s.`);
   if (!res.ok) throw new Error(`Order lookup: ${res.status}`);
   return data;
 }
@@ -52,17 +55,22 @@ export function App() {
   async function resolve(c: Checkout) {
     if (!c.orderId) {
       const {res, data} = await request("/v1/orders", {method:"POST", headers:{"Content-Type":"application/json", "Idempotency-Key":c.orderIdempotencyKey}, body:JSON.stringify({stallId:"stall-demo",amountPaise:c.amountPaise})});
+      if (res.status === 429) throw new Error(`Rate limited. Retry after ${res.headers.get("Retry-After") || "a few"}s.`);
       if (!res.ok) throw new Error(`Order creation: ${res.status}`);
       c.orderId = data.orderId;
+      c.checkoutToken = data.checkoutToken;
       save(c);
     }
     if (c.submissionUncertain && c.attemptIdempotencyKey) {
-      const {res} = await request(`/v1/orders/${c.orderId}/attempts`, {method:"POST",headers:{"Content-Type":"application/json","Idempotency-Key":c.attemptIdempotencyKey},body:JSON.stringify({simulateMode:"SUCCESS"})});
+      const headers: Record<string, string> = {"Content-Type":"application/json","Idempotency-Key":c.attemptIdempotencyKey};
+      if (c.checkoutToken) headers["X-Checkout-Token"] = c.checkoutToken;
+      const {res} = await request(`/v1/orders/${c.orderId}/attempts`, {method:"POST",headers,body:JSON.stringify({simulateMode:"SUCCESS"})});
+      if (res.status === 429) throw new Error(`Rate limited. Retry after ${res.headers.get("Retry-After") || "a few"}s.`);
       if (!res.ok && res.status !== 409) throw new Error(`Payment recovery: ${res.status}; saved key retained`);
       // A conflict is not proof of failure. Keep the key until a successful replay.
       if (res.ok) { c.submissionUncertain = false; save(c); }
     }
-    const current = await getOrder(c.orderId!);
+    const current = await getOrder(c.orderId!, c.checkoutToken);
     if (mounted.current) { setOrder(current); setReady(!c.submissionUncertain); setError(c.submissionUncertain ? "Payment recovery needs verification; do not pay again." : ""); }
   }
   useEffect(() => {
