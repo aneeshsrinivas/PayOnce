@@ -23,6 +23,70 @@ public class MerchantController {
         this.merchantContext = merchantContext;
     }
 
+    @GetMapping("/overview")
+    public Map<String, Object> overview(Authentication auth) {
+        UUID merchantId = merchantContext.requireMerchantId(auth);
+        Map<String, Object> counts = jdbc.queryForMap("""
+                SELECT COUNT(*) AS total_orders,
+                       COUNT(*) FILTER (WHERE status = 'PAID') AS paid_orders,
+                       COUNT(*) FILTER (WHERE status IN ('PENDING', 'INITIATED', 'SUBMITTING', 'NEEDS_RECONCILIATION')) AS pending_orders,
+                       COUNT(*) FILTER (WHERE status = 'FAILED') AS failed_orders
+                FROM orders WHERE merchant_id = ?
+                """, merchantId);
+        Map<String, Object> totals = jdbc.queryForMap("""
+                SELECT COALESCE(SUM(s.gross_collected_paise), 0) AS gross_paise,
+                       COALESCE(SUM(s.refunded_paise), 0) AS refunded_paise,
+                       COALESCE(SUM(s.net_collected_paise), 0) AS net_paise
+                FROM order_financial_summaries s
+                JOIN orders o ON o.id = s.order_id
+                WHERE o.merchant_id = ?
+                """, merchantId);
+        Integer openFindings = jdbc.queryForObject("""
+                SELECT COUNT(*) FROM financial_reconciliation_findings f
+                JOIN orders o ON o.id = f.order_id
+                WHERE o.merchant_id = ? AND f.status IN ('OPEN', 'RECOVERING', 'MANUAL_REVIEW')
+                """, Integer.class, merchantId);
+        return Map.of(
+                "totalOrders", ((Number) counts.get("total_orders")).longValue(),
+                "paidOrders", ((Number) counts.get("paid_orders")).longValue(),
+                "pendingOrders", ((Number) counts.get("pending_orders")).longValue(),
+                "failedOrders", ((Number) counts.get("failed_orders")).longValue(),
+                "recordedGrossPaise", ((Number) totals.get("gross_paise")).longValue(),
+                "recordedRefundedPaise", ((Number) totals.get("refunded_paise")).longValue(),
+                "recordedNetPaise", ((Number) totals.get("net_paise")).longValue(),
+                "openFindingsCount", openFindings != null ? openFindings : 0,
+                "evidenceNote", "Recorded totals are derived from local records."
+        );
+    }
+
+    @GetMapping("/transactions")
+    public List<Map<String, Object>> listTransactions(Authentication auth) {
+        UUID merchantId = merchantContext.requireMerchantId(auth);
+        return jdbc.queryForList("""
+                SELECT p.id, p.order_id, p.amount_paise, o.currency, p.status,
+                       p.processor_ref, p.external_operation_id, p.created_at, p.updated_at
+                FROM payment_attempts p
+                JOIN orders o ON o.id = p.order_id
+                WHERE o.merchant_id = ?
+                ORDER BY p.created_at DESC
+                LIMIT 100
+                """, merchantId);
+    }
+
+    @GetMapping("/refunds")
+    public List<Map<String, Object>> listRefunds(Authentication auth) {
+        UUID merchantId = merchantContext.requireMerchantId(auth);
+        return jdbc.queryForList("""
+                SELECT r.id, r.order_id, r.payment_attempt_id, r.amount_paise, r.currency,
+                       r.status, r.processor_ref, r.created_at, r.updated_at
+                FROM refunds r
+                JOIN orders o ON o.id = r.order_id
+                WHERE o.merchant_id = ?
+                ORDER BY r.created_at DESC
+                LIMIT 100
+                """, merchantId);
+    }
+
     @GetMapping("/orders")
     public List<Map<String, Object>> listOrders(Authentication auth) {
         UUID merchantId = merchantContext.requireMerchantId(auth);

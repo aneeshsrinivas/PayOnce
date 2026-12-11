@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" fill="none">
+  <rect width="1200" height="630" fill="#0B1220"/>
+  <rect x="64" y="64" width="1072" height="502" rx="16" stroke="#1E293B" stroke-width="2"/>
+  <rect x="112" y="140" width="64" height="64" rx="14" fill="#101B2D" stroke="#245BFF" stroke-width="2"/>
+  <path d="M134 172.5L139 177.5L151 165.5" stroke="#FFFFFF" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="112" y="280" fill="#FFFFFF" font-family="system-ui, -apple-system, sans-serif" font-size="64" font-weight="700">PayOnce</text>
+  <text x="112" y="346" fill="#94A3B8" font-family="system-ui, -apple-system, sans-serif" font-size="32">One payment. One outcome.</text>
+  <text x="112" y="420" fill="#64748B" font-family="monospace" font-size="22">Sandbox Payment Reliability Infrastructure · Idempotency · Durable Outbox · Reconciliation</text>
+</svg>

@@ -56,8 +56,17 @@ public class SecurityConfig {
                 String apiKey = request.getHeader("X-API-Key");
                 if (apiKey != null && !apiKey.isBlank() && SecurityContextHolder.getContext().getAuthentication() == null) {
                     apiKeyService.authenticate(apiKey).ifPresent(principal -> {
-                        var auth = new UsernamePasswordAuthenticationToken(
-                                principal, null, List.of(new SimpleGrantedAuthority("ROLE_MERCHANT")));
+                        var authorities = new java.util.ArrayList<SimpleGrantedAuthority>();
+                        authorities.add(new SimpleGrantedAuthority("ROLE_MERCHANT"));
+                        if (principal.scopes() != null) {
+                            for (String s : principal.scopes().split(",")) {
+                                String trimmed = s.trim();
+                                if (!trimmed.isEmpty()) {
+                                    authorities.add(new SimpleGrantedAuthority("SCOPE_" + trimmed));
+                                }
+                            }
+                        }
+                        var auth = new UsernamePasswordAuthenticationToken(principal, null, authorities);
                         SecurityContextHolder.getContext().setAuthentication(auth);
                     });
                 }
@@ -72,11 +81,13 @@ public class SecurityConfig {
             .headers(headers -> headers
                 .contentTypeOptions(c -> {})
                 .frameOptions(f -> f.deny())
+                .referrerPolicy(r -> r.policy(org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER))
             )
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(HttpMethod.GET, "/v1/health", "/actuator/health").permitAll()
                 .requestMatchers("/actuator/**").hasRole("ADMIN")
                 .requestMatchers("/v1/auth/register", "/v1/auth/login", "/v1/auth/refresh", "/v1/auth/logout").permitAll()
+                .requestMatchers(HttpMethod.POST, "/v1/contact").permitAll()
                 .requestMatchers("/v1/webhooks/**").permitAll()
                 .requestMatchers(HttpMethod.POST, "/v1/orders").permitAll()
                 .requestMatchers(HttpMethod.GET, "/v1/orders/*").permitAll()
@@ -113,6 +124,7 @@ public class SecurityConfig {
         config.setAllowedOrigins(Arrays.stream(allowedOrigins.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toList());
         config.setAllowedMethods(List.of("GET", "POST", "PUT", "DELETE", "OPTIONS"));
         config.setAllowedHeaders(List.of("Authorization", "Content-Type", "Idempotency-Key", "X-Checkout-Token", "X-API-Key"));
+        config.setExposedHeaders(List.of("Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Policy"));
         config.setAllowCredentials(false);
         UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
         source.registerCorsConfiguration("/**", config);

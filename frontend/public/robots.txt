@@ -1,0 +1,14 @@
+User-agent: *
+Allow: /
+Allow: /features
+Allow: /how-it-works
+Allow: /developers
+Allow: /docs
+Allow: /security
+Allow: /contact
+Allow: /privacy
+Allow: /terms
+Disallow: /dashboard
+Disallow: /admin
+Disallow: /checkout
+Sitemap: http://localhost:5173/sitemap.xml

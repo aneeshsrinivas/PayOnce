@@ -1,0 +1,350 @@
+import React, { useEffect, useState } from 'react';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { Menu, LogOut, Copy } from 'lucide-react';
+import { BrandLogo } from '../components/brand/BrandLogo';
+import { PageMeta } from '../components/seo/PageMeta';
+import { useAuth } from '../features/auth/AuthContext';
+import { apiRequest, ApiError, formatPaise } from '../lib/api/client';
+import { useToast } from '../components/feedback/ToastProvider';
+
+function DashboardShell({ title, children }: { title: string; children: React.ReactNode }) {
+  const { user, logout } = useAuth();
+  const loc = useLocation();
+  const nav = useNavigate();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+
+  if (!user) return <Navigate to="/login" replace />;
+
+  const links = [
+    ['/dashboard', 'Overview'],
+    ['/dashboard/orders', 'Orders'],
+    ['/dashboard/transactions', 'Transactions'],
+    ['/dashboard/refunds', 'Refunds'],
+    ['/dashboard/reconciliation', 'Reconciliation'],
+    ['/dashboard/developers', 'Developers'],
+    ['/dashboard/settings', 'Settings'],
+  ];
+  if (user.role === 'ADMIN') links.push(['/admin', 'Admin']);
+
+  async function handleLogout() {
+    await logout();
+    nav('/login');
+  }
+
+  return (
+    <div style={{ minHeight: '100vh', display: 'flex', background: 'var(--bg-canvas)' }}>
+      <aside className="dash-sidebar" style={{ width: 230, background: 'var(--bg-ink)', color: '#CBD5E1', padding: 20, display: 'flex', flexDirection: 'column', gap: 20 }}>
+        <Link to="/dashboard"><BrandLogo dark /></Link>
+        <nav aria-label="Dashboard" style={{ display: 'flex', flexDirection: 'column', gap: 6, flex: 1 }}>
+          {links.map(([to, label]) => (
+            <Link
+              key={to}
+              to={to}
+              style={{
+                padding: '8px 12px',
+                borderRadius: 'var(--radius-sm)',
+                background: loc.pathname === to ? 'rgba(36, 91, 255, 0.22)' : 'transparent',
+                color: loc.pathname === to ? '#FFFFFF' : '#CBD5E1',
+                fontSize: '0.9rem',
+                fontWeight: 500,
+              }}
+            >
+              {label}
+            </Link>
+          ))}
+        </nav>
+        <button type="button" onClick={handleLogout} className="btn btn-secondary" style={{ background: 'transparent', color: '#CBD5E1', borderColor: '#334155', justifyContent: 'flex-start' }}>
+          <LogOut size={16} /> Logout
+        </button>
+      </aside>
+
+      <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+        <header style={{ background: 'var(--bg-surface)', borderBottom: '1px solid var(--border-subtle)', padding: '12px 24px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+            <button type="button" className="btn btn-secondary dash-mobile-btn" onClick={() => setDrawerOpen((v) => !v)} style={{ display: 'none', padding: 8 }} aria-label="Toggle dashboard menu">
+              <Menu size={18} />
+            </button>
+            <h1 style={{ fontSize: '1.25rem' }}>{title}</h1>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+            <span className="badge badge-neutral">SANDBOX</span>
+            <span style={{ fontSize: '0.86rem', color: 'var(--text-secondary)' }}>{user.email}</span>
+          </div>
+        </header>
+
+        {drawerOpen && (
+          <nav style={{ background: 'var(--bg-ink)', color: '#fff', padding: 16, display: 'flex', flexDirection: 'column', gap: 8 }}>
+            {links.map(([to, label]) => (
+              <Link key={to} to={to} onClick={() => setDrawerOpen(false)} style={{ padding: '6px 8px' }}>{label}</Link>
+            ))}
+          </nav>
+        )}
+
+        <main style={{ padding: 24, flex: 1 }}>{children}</main>
+      </div>
+
+      <style>{`
+        @media (max-width: 860px) {
+          .dash-sidebar { display: none !important; }
+          .dash-mobile-btn { display: inline-flex !important; }
+        }
+      `}</style>
+    </div>
+  );
+}
+
+export function DashboardOverviewPage() {
+  const [data, setData] = useState<any>(null);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    apiRequest('/v1/merchant/overview', { auth: true })
+      .then(setData)
+      .catch((e) => setErr(e instanceof ApiError ? e.message : 'Failed to load overview'));
+  }, []);
+
+  return (
+    <DashboardShell title="Merchant Overview">
+      <PageMeta title="Overview — PayOnce" description="Merchant sandbox overview." noindex />
+      {err && <div role="alert" style={{ color: 'var(--status-error)' }}>{err}</div>}
+      {!data && !err && <div className="surface" style={{ padding: 24 }}>Loading overview...</div>}
+      {data && (
+        <>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 16, marginBottom: 20 }}>
+            {[
+              ['Total Orders', data.totalOrders],
+              ['Paid Orders', data.paidOrders],
+              ['Pending Orders', data.pendingOrders],
+              ['Recorded Gross', formatPaise(data.recordedGrossPaise)],
+              ['Recorded Refunds', formatPaise(data.recordedRefundedPaise)],
+              ['Recorded Net', formatPaise(data.recordedNetPaise)],
+              ['Open Findings', data.openFindingsCount],
+            ].map(([label, val]) => (
+              <div key={String(label)} className="surface" style={{ padding: 18 }}>
+                <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>{label}</div>
+                <div className="tabular-nums" style={{ fontSize: '1.4rem', fontWeight: 700, marginTop: 4 }}>{val}</div>
+              </div>
+            ))}
+          </div>
+          <p style={{ fontSize: '0.84rem', color: 'var(--text-muted)' }}>{data.evidenceNote}</p>
+          {data.totalOrders === 0 && (
+            <div className="surface" style={{ padding: 28, marginTop: 16, textAlign: 'center' }}>
+              <p style={{ color: 'var(--text-secondary)', marginBottom: 14 }}>No sandbox orders yet.</p>
+              <Link to="/dashboard/orders" className="btn btn-primary">Create first order</Link>
+            </div>
+          )}
+        </>
+      )}
+    </DashboardShell>
+  );
+}
+
+export function OrdersPage() {
+  const { notify } = useToast();
+  const [orders, setOrders] = useState<any[]>([]);
+  const [amountRupees, setAmountRupees] = useState('100');
+  const [stallId, setStallId] = useState('stall-1');
+  const [lastCheckoutUrl, setLastCheckoutUrl] = useState('');
+
+  async function load() {
+    const rows = await apiRequest<any[]>('/v1/merchant/orders', { auth: true });
+    setOrders(rows);
+  }
+
+  useEffect(() => { load().catch(() => {}); }, []);
+
+  async function createOrder(e: React.FormEvent) {
+    e.preventDefault();
+    const amountPaise = Math.round(Number(amountRupees) * 100);
+    const created = await apiRequest<any>('/v1/orders', {
+      method: 'POST',
+      auth: true,
+      headers: { 'Idempotency-Key': crypto.randomUUID() },
+      body: JSON.stringify({ stallId, amountPaise }),
+    });
+    const url = `${window.location.origin}/checkout/${created.orderId}?token=${encodeURIComponent(created.checkoutToken)}`;
+    setLastCheckoutUrl(url);
+    notify('Order created', 'success');
+    await load();
+  }
+
+  return (
+    <DashboardShell title="Orders">
+      <PageMeta title="Orders — PayOnce" description="Manage sandbox orders." noindex />
+      <form onSubmit={createOrder} className="surface" style={{ padding: 18, marginBottom: 20, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+        <label>Stall ID <input value={stallId} onChange={(e) => setStallId(e.target.value)} style={{ display: 'block', padding: 8, marginTop: 4 }} /></label>
+        <label>Amount (INR) <input type="number" min="20" max="2000" value={amountRupees} onChange={(e) => setAmountRupees(e.target.value)} style={{ display: 'block', padding: 8, marginTop: 4 }} /></label>
+        <button type="submit" className="btn btn-primary">Create order</button>
+      </form>
+      {lastCheckoutUrl && (
+        <div className="surface" style={{ padding: 14, marginBottom: 18, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <span className="mono" style={{ fontSize: '0.8rem', overflowWrap: 'anywhere' }}>{lastCheckoutUrl}</span>
+          <button type="button" className="btn btn-secondary" onClick={() => { navigator.clipboard.writeText(lastCheckoutUrl); notify('Checkout link copied', 'success'); }}>
+            <Copy size={14} /> Copy link
+          </button>
+        </div>
+      )}
+      <div className="surface" style={{ overflowX: 'auto' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.88rem' }}>
+          <thead>
+            <tr style={{ borderBottom: '1px solid var(--border-subtle)', textAlign: 'left' }}>
+              <th style={{ padding: 12 }}>Order ID</th>
+              <th style={{ padding: 12 }}>Stall</th>
+              <th style={{ padding: 12 }}>Amount</th>
+              <th style={{ padding: 12 }}>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {orders.map((o) => (
+              <tr key={o.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                <td className="mono" style={{ padding: 12 }}>{o.id}</td>
+                <td style={{ padding: 12 }}>{o.stall_id}</td>
+                <td className="tabular-nums" style={{ padding: 12 }}>{formatPaise(o.amount_paise)}</td>
+                <td style={{ padding: 12 }}><span className="badge badge-neutral">{o.status}</span></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </DashboardShell>
+  );
+}
+
+export function TransactionsPage() {
+  const [rows, setRows] = useState<any[]>([]);
+  useEffect(() => { apiRequest<any[]>('/v1/merchant/transactions', { auth: true }).then(setRows).catch(() => {}); }, []);
+  return (
+    <DashboardShell title="Transactions">
+      <PageMeta title="Transactions — PayOnce" description="Payment attempts." noindex />
+      <div className="surface" style={{ overflowX: 'auto' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.88rem' }}>
+          <thead><tr style={{ borderBottom: '1px solid var(--border-subtle)', textAlign: 'left' }}><th style={{ padding: 12 }}>Attempt ID</th><th style={{ padding: 12 }}>Order ID</th><th style={{ padding: 12 }}>Amount</th><th style={{ padding: 12 }}>Status</th></tr></thead>
+          <tbody>{rows.map((r) => (<tr key={r.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}><td className="mono" style={{ padding: 12 }}>{r.id}</td><td className="mono" style={{ padding: 12 }}>{r.order_id}</td><td className="tabular-nums" style={{ padding: 12 }}>{formatPaise(r.amount_paise)}</td><td style={{ padding: 12 }}><span className="badge badge-neutral">{r.status}</span></td></tr>))}</tbody>
+        </table>
+      </div>
+    </DashboardShell>
+  );
+}
+
+export function RefundsPage() {
+  const [rows, setRows] = useState<any[]>([]);
+  useEffect(() => { apiRequest<any[]>('/v1/merchant/refunds', { auth: true }).then(setRows).catch(() => {}); }, []);
+  return (
+    <DashboardShell title="Corrective Refunds">
+      <PageMeta title="Refunds — PayOnce" description="Corrective refunds." noindex />
+      <div className="surface" style={{ overflowX: 'auto' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.88rem' }}>
+          <thead><tr style={{ borderBottom: '1px solid var(--border-subtle)', textAlign: 'left' }}><th style={{ padding: 12 }}>Refund ID</th><th style={{ padding: 12 }}>Order ID</th><th style={{ padding: 12 }}>Amount</th><th style={{ padding: 12 }}>Status</th></tr></thead>
+          <tbody>{rows.map((r) => (<tr key={r.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}><td className="mono" style={{ padding: 12 }}>{r.id}</td><td className="mono" style={{ padding: 12 }}>{r.order_id}</td><td className="tabular-nums" style={{ padding: 12 }}>{formatPaise(r.amount_paise)}</td><td style={{ padding: 12 }}><span className="badge badge-neutral">{r.status}</span></td></tr>))}</tbody>
+        </table>
+      </div>
+    </DashboardShell>
+  );
+}
+
+export function ReconciliationPage() {
+  const [rows, setRows] = useState<any[]>([]);
+  useEffect(() => { apiRequest<any[]>('/v1/merchant/reconciliation/findings', { auth: true }).then(setRows).catch(() => {}); }, []);
+  return (
+    <DashboardShell title="Financial Reconciliation">
+      <PageMeta title="Reconciliation — PayOnce" description="Reconciliation findings." noindex />
+      <div className="surface" style={{ overflowX: 'auto' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.88rem' }}>
+          <thead><tr style={{ borderBottom: '1px solid var(--border-subtle)', textAlign: 'left' }}><th style={{ padding: 12 }}>Finding</th><th style={{ padding: 12 }}>Classification</th><th style={{ padding: 12 }}>Severity</th><th style={{ padding: 12 }}>Status</th></tr></thead>
+          <tbody>{rows.map((r) => (<tr key={r.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}><td className="mono" style={{ padding: 12 }}>{r.id}</td><td style={{ padding: 12 }}>{r.classification}</td><td style={{ padding: 12 }}>{r.severity}</td><td style={{ padding: 12 }}><span className="badge badge-neutral">{r.status}</span></td></tr>))}</tbody>
+        </table>
+      </div>
+    </DashboardShell>
+  );
+}
+
+export function DeveloperSettingsPage() {
+  const { notify } = useToast();
+  const [keys, setKeys] = useState<any[]>([]);
+  const [newSecret, setNewSecret] = useState('');
+
+  async function load() {
+    const rows = await apiRequest<any[]>('/v1/merchant/api-keys', { auth: true });
+    setKeys(rows);
+  }
+  useEffect(() => { load().catch(() => {}); }, []);
+
+  async function createKey() {
+    const created = await apiRequest<any>('/v1/merchant/api-keys', {
+      method: 'POST',
+      auth: true,
+      body: JSON.stringify({ scopes: 'orders:read,orders:write' }),
+    });
+    setNewSecret(created.fullKey);
+    notify('API key created', 'success');
+    await load();
+  }
+
+  async function revoke(id: string) {
+    await apiRequest(`/v1/merchant/api-keys/${id}`, { method: 'DELETE', auth: true });
+    notify('API key revoked', 'info');
+    await load();
+  }
+
+  return (
+    <DashboardShell title="Developer Settings">
+      <PageMeta title="Developers — PayOnce" description="Manage merchant API keys." noindex />
+      <div style={{ marginBottom: 16 }}>
+        <button type="button" className="btn btn-primary" onClick={createKey}>Create API key</button>
+      </div>
+      {newSecret && (
+        <div className="surface" style={{ padding: 16, marginBottom: 16, borderLeft: '4px solid var(--brand-primary)' }}>
+          <strong>One-time API key secret (copy now):</strong>
+          <div className="mono" style={{ marginTop: 6, fontSize: '0.85rem' }}>{newSecret}</div>
+        </div>
+      )}
+      <div className="surface" style={{ overflowX: 'auto' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.88rem' }}>
+          <thead><tr style={{ borderBottom: '1px solid var(--border-subtle)', textAlign: 'left' }}><th style={{ padding: 12 }}>Prefix</th><th style={{ padding: 12 }}>Scopes</th><th style={{ padding: 12 }}>Status</th><th style={{ padding: 12 }}>Action</th></tr></thead>
+          <tbody>{keys.map((k) => (<tr key={k.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}><td className="mono" style={{ padding: 12 }}>{k.keyPrefix}</td><td className="mono" style={{ padding: 12 }}>{k.scopes}</td><td style={{ padding: 12 }}>{k.status}</td><td style={{ padding: 12 }}>{k.status === 'ACTIVE' && <button type="button" className="btn btn-secondary" onClick={() => revoke(k.id)} style={{ padding: '4px 10px' }}>Revoke</button>}</td></tr>))}</tbody>
+        </table>
+      </div>
+    </DashboardShell>
+  );
+}
+
+export function SettingsPage() {
+  const { user } = useAuth();
+  return (
+    <DashboardShell title="Account Settings">
+      <PageMeta title="Settings — PayOnce" description="Account settings." noindex />
+      <div className="surface" style={{ padding: 24, maxWidth: 520 }}>
+        <div><strong>Email:</strong> {user?.email}</div>
+        <div style={{ marginTop: 8 }}><strong>Role:</strong> <span className="mono">{user?.role}</span></div>
+        <div style={{ marginTop: 8 }}><strong>Merchant ID:</strong> <span className="mono">{user?.merchantId}</span></div>
+      </div>
+    </DashboardShell>
+  );
+}
+
+export function AdminPage() {
+  const { user } = useAuth();
+  const [data, setData] = useState<any>(null);
+  const [err, setErr] = useState('');
+
+  useEffect(() => {
+    apiRequest('/v1/admin/overview', { auth: true })
+      .then(setData)
+      .catch((e) => setErr(e instanceof ApiError ? e.message : 'Forbidden'));
+  }, []);
+
+  if (!user) return <Navigate to="/login" replace />;
+  return (
+    <DashboardShell title="Administrator Overview">
+      <PageMeta title="Admin — PayOnce" description="Administrator overview." noindex />
+      {err && <div role="alert" style={{ color: 'var(--status-error)' }}>{err}</div>}
+      {data && (
+        <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap' }}>
+          <div className="surface" style={{ padding: 18 }}>Merchants: <strong>{data.merchantsCount}</strong></div>
+          <div className="surface" style={{ padding: 18 }}>Orders: <strong>{data.ordersCount}</strong></div>
+          <div className="surface" style={{ padding: 18 }}>Open Findings: <strong>{data.openFindingsCount}</strong></div>
+        </div>
+      )}
+    </DashboardShell>
+  );
+}

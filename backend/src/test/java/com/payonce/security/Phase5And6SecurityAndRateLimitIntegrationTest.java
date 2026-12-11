@@ -35,7 +35,6 @@ class Phase5And6SecurityAndRateLimitIntegrationTest {
     @Autowired private ObjectMapper mapper;
     @Autowired private JdbcTemplate jdbc;
     @Autowired private StringRedisTemplate redis;
-    @Autowired private RedisRateLimiterService rateLimiter;
 
     @BeforeEach
     void cleanRateLimits() {

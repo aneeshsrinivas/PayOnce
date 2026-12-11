@@ -8,6 +8,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class RedisRateLimiterService {
     private final StringRedisTemplate redis;
+    @SuppressWarnings("rawtypes")
     private final DefaultRedisScript<List> script;
 
     private static final String LUA = """
