@@ -31,3 +31,10 @@
 - **DEF-074..DEF-077 (Escalated refund recovery & 30s scheduling):** FIXED & VERIFIED (`RefundWorker.recoverEscalatedRefunds` + `recoverSingleEscalatedRefund` with `next_retry_at` due-time check, `IDEMPOTENT_REFUND` gated `HTTP_404` replay, `validateEvidence`, and 30s backoff).
 - **DEF-078..DEF-082 (Stale port 8080 backend & fencing growth):** RESOLVED (stopped stale `PID 23160`, started updated backend, recovered `3a90bc5a-8b2a-4db3-9e9d-57e2c59f5bb9` to `SUCCEEDED` / `COMPLETED`).
 - **Historical discrepancy:** `b60d2c64-4b5b-4aa6-bed0-37075bd15a80` retains `refund_op_b60d2c64...` in PostgreSQL vs `b60d2c64...` in SQLite (pre-4B.3 legacy contract); preserved without overwriting.
+
+## Phase 4 Completion Update (2026-12-11)
+- **V11 (`V11__reconciliation_findings_and_accounting.sql`):** Added `financial_reconciliation_findings` (with deduplicated active-finding unique index `idx_findings_active_unique`) and `order_financial_summaries`.
+- **Durable Findings & Automatic Payment Recovery (`FinancialReconciliationWorker`):** Recovers `PROCESSOR_SUCCESS_LOCAL_UNRESOLVED` payments via `TransitionEngine.applyPaymentObservation(..., ObservationSource.RECONCILIATION, ...)`, resolves findings when `CONSISTENT`, and persists deduplicated findings for unresolved discrepancies.
+- **Order-Level Accounting (`OrderFinancialAccountingService`):** Computes integer-paise `expected_amount_paise`, `distinct_collections_count`, `gross_collected_paise`, `successful_refunds_count`, `refunded_paise`, `net_collected_paise`, and `classification` (`CONSISTENT`, `REFUND_OUTSTANDING`, `OVERCOLLECTED`, `UNDERCOLLECTED`, `EVIDENCE_INCOMPLETE`).
+- **Processor Ledger Discovery (`mock-processor/app.py`):** Added `/internal/ledger/payments` and `/internal/ledger/refunds` with bounded pagination (`limit <= 100`, integer `cursor >= 0`).
+- **Acceptance Script (`scripts/verify-phase4.ps1`):** Added PowerShell 5.1 one-command acceptance gate.

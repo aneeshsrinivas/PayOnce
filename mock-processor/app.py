@@ -352,6 +352,22 @@ def _refund_dict(r) -> dict:
     }
 
 
+def list_ledger_items(table: str, cursor: int = 0, limit: int = 50, db_path: str = DB_PATH) -> tuple[int, dict]:
+    if cursor < 0 or limit < 1 or limit > 100:
+        return 400, {"error": "invalid_pagination_params"}
+    order_col = "payment_id" if table == "payments" else "refund_id"
+    mapper = _payment_dict if table == "payments" else _refund_dict
+    with closing(get_conn(db_path)) as conn:
+        rows = conn.execute(
+            f"SELECT * FROM {table} ORDER BY created_at ASC, {order_col} ASC LIMIT ? OFFSET ?",
+            (limit + 1, cursor),
+        ).fetchall()
+    has_more = len(rows) > limit
+    items = [mapper(r) for r in rows[:limit]]
+    next_cursor = str(cursor + limit) if has_more else None
+    return 200, {"items": items, "nextCursor": next_cursor, "hasMore": has_more}
+
+
 class MockProcessorHandler(BaseHTTPRequestHandler):
     def _send_json(self, status: int, payload: dict):
         body = json.dumps(payload).encode("utf-8")
@@ -377,6 +393,18 @@ class MockProcessorHandler(BaseHTTPRequestHandler):
                     payments = {r["payment_id"]: _payment_dict(r) for r in conn.execute("SELECT * FROM payments")}
                     refunds = {r["refund_id"]: _refund_dict(r) for r in conn.execute("SELECT * FROM refunds")}
                 return self._send_json(200, {"payments": payments, "refunds": refunds})
+            if self.path.startswith("/internal/ledger/payments") or self.path.startswith("/internal/ledger/refunds"):
+                from urllib.parse import urlparse, parse_qs
+                parsed = urlparse(self.path)
+                qs = parse_qs(parsed.query)
+                try:
+                    cursor = int(qs.get("cursor", ["0"])[0])
+                    limit = int(qs.get("limit", ["50"])[0])
+                except ValueError:
+                    return self._send_json(400, {"error": "invalid_pagination_params"})
+                table = "payments" if parsed.path.endswith("/payments") else "refunds"
+                code, body = list_ledger_items(table, cursor=cursor, limit=limit)
+                return self._send_json(code, body)
             if self.path.startswith("/payments/"):
                 pid = self.path.split("/payments/", 1)[1]
                 with closing(get_conn()) as conn:

@@ -8,3 +8,9 @@
 ## Phase 4B.5 Traceability Update (2026-12-10)
 - **Durable Automatic Refund Engine (Phase 4B):** `PASS` (36/36 Java, 6/6 Python, Frontend build, SQLite V2, Flyway V9, both live duplicate-collection refunds `SUCCEEDED` + `COMPLETED` with 10000 paise net collection).
 - **Outstanding (Deferred):** Full E6 benchmark, process-kill crash benchmarks, mandatory deployment secret startup test, auth/rate-limiting/merchant UI/deployment.
+
+## Phase 4 Final Traceability (2026-12-11)
+- **Durable Reconciliation Findings & Order Accounting (V11):** `PASS` (44/44 Java, V11 migrated on `payonce_test`).
+- **Processor Ledger Discovery Pagination (`/internal/ledger/payments|refunds`):** `PASS` (10/10 Python).
+- **Acceptance Script (`scripts/verify-phase4.ps1`):** `IMPLEMENTED` (execution `NOT TESTED` in this pass).
+- **Full E6 Benchmark & Live Cross-Service DROP Refund:** `NOT TESTED` (deferred).

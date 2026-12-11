@@ -32,6 +32,16 @@ public interface PaymentProcessor {
         return submitRefund(refundId, paymentId, amountPaise, simulateMode);
     }
 
+    record LedgerPage(java.util.List<ProcessorResponse> items, String nextCursor, boolean hasMore) {}
+
+    default LedgerPage discoverPayments(String cursor, int limit) {
+        return new LedgerPage(java.util.List.of(), null, false);
+    }
+
+    default LedgerPage discoverRefunds(String cursor, int limit) {
+        return new LedgerPage(java.util.List.of(), null, false);
+    }
+
     ProcessorResponse retrieveRefundStatus(UUID refundId);
 
     Set<Capability> capabilities();

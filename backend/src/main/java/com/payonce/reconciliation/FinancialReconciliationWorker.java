@@ -3,6 +3,10 @@ package com.payonce.reconciliation;
 import com.payonce.processor.PaymentProcessor;
 import com.payonce.processor.PaymentProcessor.ProcessorResponse;
 import com.payonce.processor.PaymentProcessor.NormalizedStatus;
+import com.payonce.transitions.PaymentObservation;
+import com.payonce.transitions.PaymentObservation.ObservationSource;
+import com.payonce.transitions.TransitionEngine;
+import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -16,10 +20,18 @@ import org.springframework.stereotype.Component;
 public class FinancialReconciliationWorker {
     private final JdbcTemplate jdbc;
     private final PaymentProcessor processor;
+    private final TransitionEngine transitionEngine;
+    private final OrderFinancialAccountingService accountingService;
 
-    public FinancialReconciliationWorker(JdbcTemplate jdbc, PaymentProcessor processor) {
+    public FinancialReconciliationWorker(
+            JdbcTemplate jdbc,
+            PaymentProcessor processor,
+            TransitionEngine transitionEngine,
+            OrderFinancialAccountingService accountingService) {
         this.jdbc = jdbc;
         this.processor = processor;
+        this.transitionEngine = transitionEngine;
+        this.accountingService = accountingService;
     }
 
     record Candidate(UUID id, UUID orderId, UUID paymentId, String status,
@@ -65,6 +77,34 @@ public class FinancialReconciliationWorker {
                         outcome = EXCLUDED.outcome, last_checked_at = NOW(),
                         check_count = financial_reconciliation_checks.check_count + 1
                     """, type, c.id(), c.orderId(), outcome);
+
+            if ("PROCESSOR_SUCCESS_LOCAL_UNRESOLVED".equals(outcome) && !refund) {
+                transitionEngine.applyPaymentObservation(new PaymentObservation(
+                        response.provider(), c.orderId(), c.id(), response.operationId(), response.processorRef(),
+                        response.status(), response.amountPaise(), response.currency(),
+                        ObservationSource.RECONCILIATION, null, Instant.now(), "reconcile-" + c.id()));
+                outcome = "CONSISTENT";
+            }
+
+            if ("CONSISTENT".equals(outcome)) {
+                jdbc.update("""
+                        UPDATE financial_reconciliation_findings
+                        SET status = 'RESOLVED', resolved_at = NOW(), resolution_reason = 'Reconciled consistent'
+                        WHERE entity_type = ? AND entity_id = ? AND status IN ('OPEN', 'RECOVERING', 'MANUAL_REVIEW')
+                        """, type, c.id().toString());
+            } else if (!"PROCESSOR_UNAVAILABLE".equals(outcome)) {
+                String severity = ("LOCAL_SUCCESS_CONFLICT".equals(outcome) || "EVIDENCE_MISMATCH".equals(outcome)
+                        || ("PROCESSOR_NOT_FOUND_REVIEW".equals(outcome) && "SUCCEEDED".equals(c.status()))) ? "HIGH" : "MEDIUM";
+                jdbc.update("""
+                        INSERT INTO financial_reconciliation_findings (id, entity_type, entity_id, order_id, classification, severity, evidence_summary)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT (entity_type, entity_id, classification) WHERE status IN ('OPEN', 'RECOVERING', 'MANUAL_REVIEW')
+                        DO UPDATE SET last_detected_at = NOW(), detection_count = financial_reconciliation_findings.detection_count + 1, evidence_summary = EXCLUDED.evidence_summary
+                        """, UUID.randomUUID(), type, c.id().toString(), c.orderId(), outcome, severity, "outcome=" + outcome);
+            }
+            if (c.orderId() != null) {
+                accountingService.computeAndPersist(c.orderId());
+            }
         }
     }
 

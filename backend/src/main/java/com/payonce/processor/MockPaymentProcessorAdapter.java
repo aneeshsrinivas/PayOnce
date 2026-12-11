@@ -124,6 +124,49 @@ public class MockPaymentProcessorAdapter implements PaymentProcessor {
         return EnumSet.of(Capability.IDEMPOTENT_SUBMIT, Capability.IDEMPOTENT_REFUND, Capability.FORCE_SYNC_RETRIEVE, Capability.REFUND);
     }
 
+    @Override
+    public LedgerPage discoverPayments(String cursor, int limit) {
+        return fetchLedgerPage("/internal/ledger/payments", cursor, limit, false);
+    }
+
+    @Override
+    public LedgerPage discoverRefunds(String cursor, int limit) {
+        return fetchLedgerPage("/internal/ledger/refunds", cursor, limit, true);
+    }
+
+    private LedgerPage fetchLedgerPage(String path, String cursor, int limit, boolean refund) {
+        try {
+            String q = "?cursor=" + (cursor != null ? cursor : "0") + "&limit=" + limit;
+            HttpRequest req = HttpRequest.newBuilder()
+                    .uri(URI.create(baseUrl + path + q))
+                    .timeout(responseTimeout)
+                    .GET()
+                    .build();
+            HttpResponse<String> resp = httpClient.send(req, HttpResponse.BodyHandlers.ofString());
+            if (resp.statusCode() != 200) {
+                return new LedgerPage(java.util.List.of(), null, false);
+            }
+            JsonNode root = objectMapper.readTree(resp.body());
+            java.util.List<ProcessorResponse> items = new java.util.ArrayList<>();
+            for (JsonNode n : root.path("items")) {
+                items.add(new ProcessorResponse(
+                        normalize(n.path("status").asText("UNKNOWN")),
+                        n.path("provider").asText("MOCK"),
+                        refund ? n.path("refundOperationId").asText(null) : n.path("operationId").asText(null),
+                        n.path("processorRef").asText(null),
+                        n.path("amountPaise").asLong(0),
+                        n.path("currency").asText(null),
+                        n.toString(),
+                        n.path("paymentId").asText(null),
+                        refund ? n.path("refundId").asText(null) : null));
+            }
+            String next = root.path("nextCursor").isNull() ? null : root.path("nextCursor").asText(null);
+            return new LedgerPage(items, next, root.path("hasMore").asBoolean(false));
+        } catch (Exception e) {
+            return new LedgerPage(java.util.List.of(), null, false);
+        }
+    }
+
     private ProcessorResponse parseResponse(HttpResponse<String> resp) throws Exception {
         if (resp.statusCode() == 503) {
             return new ProcessorResponse(NormalizedStatus.TEMPORARY_UNAVAILABLE, "MOCK", null, null, 0, null, resp.body());

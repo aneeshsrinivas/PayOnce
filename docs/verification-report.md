@@ -31,3 +31,8 @@
 - **Automated Suites:** Java `36/36` passed (`payonce_test`); Python `6/6` passed; Frontend `npm run build` passed.
 - **Historical Refund (`b60d2c64-4b5b-4aa6-bed0-37075bd15a80`):** PostgreSQL `SUCCEEDED`, SQLite `SUCCEEDED`, Outbox `COMPLETED`, `fencing_token = 11`, Net = `10000` paise.
 - **Second Refund (`3a90bc5a-8b2a-4db3-9e9d-57e2c59f5bb9`):** Recovered by `RefundWorker` to PostgreSQL `SUCCEEDED`, SQLite `SUCCEEDED`, Outbox `COMPLETED`, `fencing_token = 723`, matching `refundOperationId = refund_op_3a90bc5a-8b2a-4db3-9e9d-57e2c59f5bb9` and `processorRef = ref_refund_3a90bc5a-8b2a-4db3-9e9d-57e2c59f5bb9`, Net = `10000` paise.
+
+## Phase 4 Final Verification (2026-12-11)
+- **Automated Suites:** Java `44/44` passed (`payonce_test`, V11 applied); Python `10/10` passed (including `test_ledger_pagination_and_invalid_cursor`); Frontend `npm run build` passed.
+- **Historical Refunds Preserved:** `b60d2c64-4b5b-4aa6-bed0-37075bd15a80` and `3a90bc5a-8b2a-4db3-9e9d-57e2c59f5bb9` remain `SUCCEEDED` / `COMPLETED`.
+- **Outstanding (Deferred to Phase 5 / Benchmarks):** Full E6 multi-order benchmark run, cross-process `DROP` refund live run, and `verify-phase4.ps1` end-to-end execution.

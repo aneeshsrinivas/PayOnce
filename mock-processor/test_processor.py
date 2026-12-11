@@ -177,6 +177,30 @@ class MockProcessorTests(unittest.TestCase):
                 server.server_close()
                 thread.join(timeout=5)
 
+    def test_ledger_pagination_and_invalid_cursor(self):
+        import app
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            db = os.path.join(tmp, "page.db")
+            app.init_db(db)
+            for i in range(3):
+                app.create_payment({"paymentId": f"p-{i}", "orderId": f"o-{i}", "amountPaise": 5000, "currency": "INR", "externalOperationId": f"op_{i}", "simulateMode": "SUCCESS"}, db_path=db)
+
+            c1, b1 = app.list_ledger_items("payments", cursor=0, limit=2, db_path=db)
+            self.assertEqual(c1, 200)
+            self.assertEqual(len(b1["items"]), 2)
+            self.assertTrue(b1["hasMore"])
+            self.assertEqual(b1["nextCursor"], "2")
+
+            c2, b2 = app.list_ledger_items("payments", cursor=2, limit=2, db_path=db)
+            self.assertEqual(c2, 200)
+            self.assertEqual(len(b2["items"]), 1)
+            self.assertFalse(b2["hasMore"])
+
+            c_bad, _ = app.list_ledger_items("payments", cursor=-1, limit=10, db_path=db)
+            self.assertEqual(c_bad, 400)
+            c_big, _ = app.list_ledger_items("payments", cursor=0, limit=101, db_path=db)
+            self.assertEqual(c_big, 400)
+
 
 if __name__ == "__main__":
     unittest.main()
