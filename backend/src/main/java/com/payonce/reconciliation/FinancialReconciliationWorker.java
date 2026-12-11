@@ -3,10 +3,12 @@ package com.payonce.reconciliation;
 import com.payonce.processor.PaymentProcessor;
 import com.payonce.processor.PaymentProcessor.ProcessorResponse;
 import com.payonce.processor.PaymentProcessor.NormalizedStatus;
+import com.payonce.refunds.RefundWorker;
 import com.payonce.transitions.PaymentObservation;
 import com.payonce.transitions.PaymentObservation.ObservationSource;
 import com.payonce.transitions.TransitionEngine;
 import java.time.Instant;
+import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -22,16 +24,61 @@ public class FinancialReconciliationWorker {
     private final PaymentProcessor processor;
     private final TransitionEngine transitionEngine;
     private final OrderFinancialAccountingService accountingService;
+    private final RefundWorker refundWorker;
+    private final String workerId = "recon-worker-" + UUID.randomUUID().toString().substring(0, 8);
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public FinancialReconciliationWorker(
+            JdbcTemplate jdbc,
+            PaymentProcessor processor,
+            TransitionEngine transitionEngine,
+            OrderFinancialAccountingService accountingService,
+            RefundWorker refundWorker) {
+        this.jdbc = jdbc;
+        this.processor = processor;
+        this.transitionEngine = transitionEngine;
+        this.accountingService = accountingService;
+        this.refundWorker = refundWorker;
+    }
 
     public FinancialReconciliationWorker(
             JdbcTemplate jdbc,
             PaymentProcessor processor,
             TransitionEngine transitionEngine,
             OrderFinancialAccountingService accountingService) {
-        this.jdbc = jdbc;
-        this.processor = processor;
-        this.transitionEngine = transitionEngine;
-        this.accountingService = accountingService;
+        this(jdbc, processor, transitionEngine, accountingService, null);
+    }
+
+    public record ClaimedCheck(String entityType, UUID entityId, long fencingToken) {}
+
+    public List<ClaimedCheck> claimChecks(String ownerId, String entityType, int limit) {
+        return jdbc.query("""
+                WITH cte AS (
+                    SELECT entity_type, entity_id FROM financial_reconciliation_checks
+                    WHERE entity_type = ?
+                      AND (locked_until IS NULL OR locked_until < NOW())
+                    ORDER BY last_checked_at ASC
+                    LIMIT ?
+                    FOR UPDATE SKIP LOCKED
+                )
+                UPDATE financial_reconciliation_checks c
+                SET locked_by = ?,
+                    locked_until = NOW() + INTERVAL '30 seconds',
+                    fencing_token = fencing_token + 1
+                FROM cte WHERE c.entity_type = cte.entity_type AND c.entity_id = cte.entity_id
+                RETURNING c.entity_type, c.entity_id, c.fencing_token
+                """,
+                (rs, i) -> new ClaimedCheck(rs.getString("entity_type"), rs.getObject("entity_id", UUID.class), rs.getLong("fencing_token")),
+                entityType, limit, ownerId);
+    }
+
+    public int completeCheckFenced(String entityType, UUID entityId, String outcome, String ownerId, long fencingToken) {
+        return jdbc.update("""
+                UPDATE financial_reconciliation_checks
+                SET outcome = ?, last_checked_at = NOW(), check_count = check_count + 1,
+                    locked_by = NULL, locked_until = NULL
+                WHERE entity_type = ? AND entity_id = ? AND locked_by = ? AND fencing_token = ?
+                """, outcome, entityType, entityId, ownerId, fencingToken);
     }
 
     record Candidate(UUID id, UUID orderId, UUID paymentId, String status,
@@ -45,31 +92,37 @@ public class FinancialReconciliationWorker {
     }
 
     public void discoverUnknownProcessorTransactions() {
-        var payPage = processor.discoverPayments("0", 50);
-        for (var item : payPage.items()) {
-            if (item.paymentId() == null) continue;
-            Integer exists = jdbc.queryForObject("SELECT COUNT(*) FROM payment_attempts WHERE id::text = ?", Integer.class, item.paymentId());
-            if (exists == null || exists == 0) {
-                jdbc.update("""
-                        INSERT INTO financial_reconciliation_findings (id, entity_type, entity_id, classification, severity, evidence_summary)
-                        VALUES (?, 'PAYMENT', ?, 'UNKNOWN_PROCESSOR_PAYMENT', 'HIGH', ?)
-                        ON CONFLICT (entity_type, entity_id, classification) WHERE status IN ('OPEN', 'RECOVERING', 'MANUAL_REVIEW')
-                        DO UPDATE SET last_detected_at = NOW(), detection_count = financial_reconciliation_findings.detection_count + 1
-                        """, UUID.randomUUID(), item.paymentId(), "op=" + item.operationId());
+        discoverLedgerPages(false);
+        discoverLedgerPages(true);
+    }
+
+    private void discoverLedgerPages(boolean refund) {
+        String cursor = "0";
+        int maxPages = 10;
+        for (int page = 0; page < maxPages; page++) {
+            var res = refund ? processor.discoverRefunds(cursor, 50) : processor.discoverPayments(cursor, 50);
+            for (var item : res.items()) {
+                String entityId = refund ? item.refundId() : item.paymentId();
+                if (entityId == null) continue;
+                String checkSql = refund
+                        ? "SELECT COUNT(*) FROM refunds WHERE id::text = ?"
+                        : "SELECT COUNT(*) FROM payment_attempts WHERE id::text = ?";
+                Integer exists = jdbc.queryForObject(checkSql, Integer.class, entityId);
+                if (exists == null || exists == 0) {
+                    String entityType = refund ? "REFUND" : "PAYMENT";
+                    String classification = refund ? "UNKNOWN_PROCESSOR_REFUND" : "UNKNOWN_PROCESSOR_PAYMENT";
+                    jdbc.update("""
+                            INSERT INTO financial_reconciliation_findings (id, entity_type, entity_id, classification, severity, evidence_summary)
+                            VALUES (?, ?, ?, ?, 'HIGH', ?)
+                            ON CONFLICT (entity_type, entity_id, classification) WHERE status IN ('OPEN', 'RECOVERING', 'MANUAL_REVIEW')
+                            DO UPDATE SET last_detected_at = NOW(), detection_count = financial_reconciliation_findings.detection_count + 1
+                            """, UUID.randomUUID(), entityType, entityId, classification, "op=" + item.operationId());
+                }
             }
-        }
-        var refPage = processor.discoverRefunds("0", 50);
-        for (var item : refPage.items()) {
-            if (item.refundId() == null) continue;
-            Integer exists = jdbc.queryForObject("SELECT COUNT(*) FROM refunds WHERE id::text = ?", Integer.class, item.refundId());
-            if (exists == null || exists == 0) {
-                jdbc.update("""
-                        INSERT INTO financial_reconciliation_findings (id, entity_type, entity_id, classification, severity, evidence_summary)
-                        VALUES (?, 'REFUND', ?, 'UNKNOWN_PROCESSOR_REFUND', 'HIGH', ?)
-                        ON CONFLICT (entity_type, entity_id, classification) WHERE status IN ('OPEN', 'RECOVERING', 'MANUAL_REVIEW')
-                        DO UPDATE SET last_detected_at = NOW(), detection_count = financial_reconciliation_findings.detection_count + 1
-                        """, UUID.randomUUID(), item.refundId(), "op=" + item.operationId());
+            if (!res.hasMore() || res.nextCursor() == null || res.nextCursor().equals(cursor)) {
+                break;
             }
+            cursor = res.nextCursor();
         }
     }
 
@@ -100,6 +153,22 @@ public class FinancialReconciliationWorker {
             ProcessorResponse response = refund ? processor.retrieveRefundStatus(c.id())
                     : processor.retrievePaymentStatus(c.id());
             String outcome = classify(c, response, refund);
+            if ("PROCESSOR_SUCCESS_LOCAL_UNRESOLVED".equals(outcome) && refund && refundWorker != null) {
+                var tasks = jdbc.queryForList(
+                        "SELECT id, aggregate_id, fencing_token, retry_count FROM outbox_tasks WHERE aggregate_type = 'REFUND' AND aggregate_id = ? AND status IN ('PENDING', 'ESCALATED') LIMIT 1",
+                        c.id());
+                if (!tasks.isEmpty()) {
+                    var t = tasks.getFirst();
+                    var claimedTask = new RefundWorker.ClaimedRefundTask(
+                            (UUID) t.get("id"), (UUID) t.get("aggregate_id"),
+                            ((Number) t.get("fencing_token")).longValue(), ((Number) t.get("retry_count")).intValue());
+                    jdbc.update("UPDATE outbox_tasks SET locked_by = ?, locked_until = NOW() + INTERVAL '30 seconds' WHERE id = ?",
+                            workerId, claimedTask.taskId());
+                    refundWorker.applyTerminalRefundAndCompleteFenced(claimedTask, workerId, "SUCCEEDED", response.processorRef());
+                    outcome = "CONSISTENT";
+                }
+            }
+
             if ("PROCESSOR_SUCCESS_LOCAL_UNRESOLVED".equals(outcome) && !refund) {
                 var res = transitionEngine.applyPaymentObservation(new PaymentObservation(
                         response.provider(), c.orderId(), c.id(), response.operationId(), response.processorRef(),

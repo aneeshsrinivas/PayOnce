@@ -1,0 +1,148 @@
+{
+  "runId": "e6-1796974079",
+  "totalOrders": 20,
+  "duplicateOrders": 10,
+  "succeededRefunds": 10,
+  "dropRefund": {
+    "orderId": "335710bc-ac34-44d5-a6df-22aa13e7a805",
+    "refundId": "43980c20-0330-4707-9859-b2f289694440",
+    "drop": true,
+    "latencySec": 3.516,
+    "status": "SUCCEEDED"
+  },
+  "medianLatencySec": 1.022,
+  "maxLatencySec": 3.516,
+  "within60sTarget": 10,
+  "results": [
+    {
+      "orderId": "335710bc-ac34-44d5-a6df-22aa13e7a805",
+      "refundId": "43980c20-0330-4707-9859-b2f289694440",
+      "drop": true,
+      "latencySec": 3.516,
+      "status": "SUCCEEDED"
+    },
+    {
+      "orderId": "183f4983-959d-4c4d-af25-cb036ac9cb23",
+      "refundId": "ea292e2d-5a1f-4cb0-8d62-a42468770125",
+      "drop": false,
+      "latencySec": 1.007,
+      "status": "SUCCEEDED"
+    },
+    {
+      "orderId": "6cb7e6ee-7b72-4625-94d5-5f2289d8b96e",
+      "refundId": "7edeb759-1ff1-4798-8675-f4954be44b60",
+      "drop": false,
+      "latencySec": 1.033,
+      "status": "SUCCEEDED"
+    },
+    {
+      "orderId": "cc061ffa-62f9-4d39-8c0b-86445582ee31",
+      "refundId": "a1f14947-8db6-449d-b4a9-005e465649d6",
+      "drop": false,
+      "latencySec": 1.082,
+      "status": "SUCCEEDED"
+    },
+    {
+      "orderId": "16300659-11af-4e73-aa18-4a414b84affa",
+      "refundId": "b913953b-4909-4980-ae03-3fa746222609",
+      "drop": false,
+      "latencySec": 0.471,
+      "status": "SUCCEEDED"
+    },
+    {
+      "orderId": "14e30064-5b69-4c4b-99a9-606e325f367d",
+      "refundId": "708c636f-ca43-494d-8fdb-9275415e4d98",
+      "drop": false,
+      "latencySec": 1.19,
+      "status": "SUCCEEDED"
+    },
+    {
+      "orderId": "2564de50-8bd5-4405-9214-2fd6ed36b2ef",
+      "refundId": "eedbe095-9a31-4c31-b5f8-b6da614d497e",
+      "drop": false,
+      "latencySec": 1.739,
+      "status": "SUCCEEDED"
+    },
+    {
+      "orderId": "536d366d-a234-438d-a095-6918753d6fea",
+      "refundId": "8baa9d06-0e0e-4623-96e7-2fc959b71c05",
+      "drop": false,
+      "latencySec": 0.997,
+      "status": "SUCCEEDED"
+    },
+    {
+      "orderId": "ca1fd160-7fce-4f30-8a76-860cf578a25c",
+      "refundId": "60ce8d0e-62ef-4931-9fc6-20d2c2dec1a4",
+      "drop": false,
+      "latencySec": 1.011,
+      "status": "SUCCEEDED"
+    },
+    {
+      "orderId": "e50ed7a9-cb64-46a4-9334-7ae6c019b079",
+      "refundId": "e1116cdc-d997-41a8-8913-2dba1707124f",
+      "drop": false,
+      "latencySec": 0.279,
+      "status": "SUCCEEDED"
+    },
+    {
+      "orderId": "911b450c-c691-4b03-bec4-f192c4ba441b",
+      "drop": false,
+      "latencySec": 0.0,
+      "status": "NORMAL_PAID"
+    },
+    {
+      "orderId": "446972fe-503d-4ad7-83f1-a5b883b46704",
+      "drop": false,
+      "latencySec": 0.0,
+      "status": "NORMAL_PAID"
+    },
+    {
+      "orderId": "76e03b4c-017e-4493-a1b8-7b886aaf05f8",
+      "drop": false,
+      "latencySec": 0.0,
+      "status": "NORMAL_PAID"
+    },
+    {
+      "orderId": "ce934bef-3268-410a-95bb-1f28ac90a069",
+      "drop": false,
+      "latencySec": 0.0,
+      "status": "NORMAL_PAID"
+    },
+    {
+      "orderId": "8184b532-8ad7-45f5-af9e-410a7d84e2c3",
+      "drop": false,
+      "latencySec": 0.0,
+      "status": "NORMAL_PAID"
+    },
+    {
+      "orderId": "0ad5cbdb-f16c-43ca-b051-57af7b91b485",
+      "drop": false,
+      "latencySec": 0.0,
+      "status": "NORMAL_PAID"
+    },
+    {
+      "orderId": "d53264b0-3c40-4964-a6b9-34bb0e771288",
+      "drop": false,
+      "latencySec": 0.0,
+      "status": "NORMAL_PAID"
+    },
+    {
+      "orderId": "fef754b0-48fa-4b17-8595-9f644159813b",
+      "drop": false,
+      "latencySec": 0.0,
+      "status": "NORMAL_PAID"
+    },
+    {
+      "orderId": "c8855219-6ebb-4a12-b637-6141819f7ea3",
+      "drop": false,
+      "latencySec": 0.0,
+      "status": "NORMAL_PAID"
+    },
+    {
+      "orderId": "38f4c4ff-70b6-477f-93f1-aac73703d57b",
+      "drop": false,
+      "latencySec": 0.0,
+      "status": "NORMAL_PAID"
+    }
+  ]
+}

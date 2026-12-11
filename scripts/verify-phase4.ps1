@@ -26,8 +26,8 @@ if (-not $SkipBuild) {
 & docker exec payonce-postgres pg_isready -U payonce -d payonce
 if ($LASTEXITCODE -ne 0) { throw "PostgreSQL not ready" }
 
-$v11 = & docker exec payonce-postgres psql -U payonce -d payonce -t -A -c "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '11' AND success = true;"
-if ($LASTEXITCODE -ne 0 -or $v11.Trim() -ne "1") { throw "Flyway V11 not applied to payonce" }
+$v12 = & docker exec payonce-postgres psql -U payonce -d payonce -t -A -c "SELECT COUNT(*) FROM flyway_schema_history WHERE version = '12' AND success = true;"
+if ($LASTEXITCODE -ne 0 -or $v12.Trim() -ne "1") { throw "Flyway V12 not applied to payonce" }
 
 $tables = & docker exec payonce-postgres psql -U payonce -d payonce -t -A -c "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'public' AND table_name IN ('financial_reconciliation_findings','order_financial_summaries');"
 if ($LASTEXITCODE -ne 0 -or $tables.Trim() -ne "2") { throw "Phase 4 reconciliation tables missing in payonce" }
@@ -46,5 +46,8 @@ if ($LASTEXITCODE -ne 0) { throw "Backend /actuator/health check failed" }
 
 $falseConsistent = & docker exec payonce-postgres psql -U payonce -d payonce -t -A -c "SELECT COUNT(*) FROM order_financial_summaries s JOIN financial_reconciliation_findings f ON f.order_id = s.order_id WHERE s.classification = 'CONSISTENT' AND f.status IN ('OPEN','RECOVERING','MANUAL_REVIEW');"
 if ($LASTEXITCODE -ne 0 -or $falseConsistent.Trim() -ne "0") { throw "Found $falseConsistent orders classified CONSISTENT with open findings" }
+
+$mediumMissing = & docker exec payonce-postgres psql -U payonce -d payonce -t -A -c "SELECT COUNT(*) FROM financial_reconciliation_findings f JOIN payment_attempts p ON p.id::text = f.entity_id WHERE f.entity_type = 'PAYMENT' AND f.classification = 'PROCESSOR_NOT_FOUND_REVIEW' AND f.severity = 'MEDIUM' AND f.status IN ('OPEN','RECOVERING','MANUAL_REVIEW') AND p.status = 'SUCCEEDED';"
+if ($LASTEXITCODE -ne 0 -or $mediumMissing.Trim() -ne "0") { throw "Found $mediumMissing MEDIUM findings for SUCCEEDED payments missing from processor" }
 
 Write-Host "PASS: Phase 4 automated and runtime acceptance checks complete."

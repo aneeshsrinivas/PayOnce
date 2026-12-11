@@ -25,6 +25,8 @@ class Phase4ReconciliationAndAccountingIntegrationTest {
     @Autowired private PaymentAttemptService attemptService;
     @Autowired private TransitionEngine transitionEngine;
     @Autowired private OrderFinancialAccountingService accountingService;
+    @Autowired private com.payonce.refunds.RefundService refundService;
+    @Autowired private com.payonce.refunds.RefundWorker refundWorker;
     @Autowired private JdbcTemplate jdbcTemplate;
 
     @BeforeEach
@@ -137,6 +139,8 @@ class Phase4ReconciliationAndAccountingIntegrationTest {
 
     @Test
     void discoveryPersistsUnknownProcessorPaymentAndRefundFindingsWithoutDuplicates() {
+        String unknownPaymentId = UUID.randomUUID().toString();
+        String unknownRefundId = UUID.randomUUID().toString();
         var mockProc = new com.payonce.processor.PaymentProcessor() {
             @Override public ProcessorResponse submitPayment(UUID p, UUID o, long a, String op, String m) { return null; }
             @Override public ProcessorResponse retrievePaymentStatus(UUID p) { return null; }
@@ -145,11 +149,11 @@ class Phase4ReconciliationAndAccountingIntegrationTest {
             @Override public java.util.Set<Capability> capabilities() { return java.util.Set.of(); }
             @Override public LedgerPage discoverPayments(String cursor, int limit) {
                 return new LedgerPage(java.util.List.of(new ProcessorResponse(
-                        NormalizedStatus.SUCCEEDED, "MOCK", "op_unk_p", "ref_unk_p", 10000, "INR", "{}", UUID.randomUUID().toString(), null)), null, false);
+                        NormalizedStatus.SUCCEEDED, "MOCK", "op_unk_p", "ref_unk_p", 10000, "INR", "{}", null, unknownPaymentId)), null, false);
             }
             @Override public LedgerPage discoverRefunds(String cursor, int limit) {
                 return new LedgerPage(java.util.List.of(new ProcessorResponse(
-                        NormalizedStatus.SUCCEEDED, "MOCK", "op_unk_r", "ref_unk_r", 10000, "INR", "{}", UUID.randomUUID().toString(), UUID.randomUUID().toString())), null, false);
+                        NormalizedStatus.SUCCEEDED, "MOCK", "op_unk_r", "ref_unk_r", 10000, "INR", "{}", unknownRefundId, unknownPaymentId)), null, false);
             }
         };
         var worker = new FinancialReconciliationWorker(jdbcTemplate, mockProc, transitionEngine, accountingService);
@@ -157,10 +161,73 @@ class Phase4ReconciliationAndAccountingIntegrationTest {
         worker.discoverUnknownProcessorTransactions();
 
         Integer payFindings = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM financial_reconciliation_findings WHERE classification = 'UNKNOWN_PROCESSOR_PAYMENT'", Integer.class);
+                "SELECT COUNT(*) FROM financial_reconciliation_findings WHERE classification = 'UNKNOWN_PROCESSOR_PAYMENT' AND entity_id = ?",
+                Integer.class, unknownPaymentId);
         Integer refFindings = jdbcTemplate.queryForObject(
-                "SELECT COUNT(*) FROM financial_reconciliation_findings WHERE classification = 'UNKNOWN_PROCESSOR_REFUND'", Integer.class);
+                "SELECT COUNT(*) FROM financial_reconciliation_findings WHERE classification = 'UNKNOWN_PROCESSOR_REFUND' AND entity_id = ?",
+                Integer.class, unknownRefundId);
+        Integer payDetections = jdbcTemplate.queryForObject(
+                "SELECT detection_count FROM financial_reconciliation_findings WHERE classification = 'UNKNOWN_PROCESSOR_PAYMENT' AND entity_id = ?",
+                Integer.class, unknownPaymentId);
+        Integer refDetections = jdbcTemplate.queryForObject(
+                "SELECT detection_count FROM financial_reconciliation_findings WHERE classification = 'UNKNOWN_PROCESSOR_REFUND' AND entity_id = ?",
+                Integer.class, unknownRefundId);
         assertThat(payFindings).isEqualTo(1);
         assertThat(refFindings).isEqualTo(1);
+        assertThat(payDetections).isEqualTo(2);
+        assertThat(refDetections).isEqualTo(2);
+    }
+
+    @Test
+    void reconciliationClaimPreventsConcurrentDoubleClaimAndReclaimsExpiredLease() {
+        var order = orderService.createOrGetOrder("stall-4-claim", 5000, "4-clm-" + UUID.randomUUID()).order();
+        UUID entityId = UUID.randomUUID();
+        jdbcTemplate.update("INSERT INTO financial_reconciliation_checks (entity_type, entity_id, order_id, outcome) VALUES ('PAYMENT', ?, ?, 'CONSISTENT')", entityId, order.getId());
+        var worker = new FinancialReconciliationWorker(jdbcTemplate, null, transitionEngine, accountingService, refundWorker);
+
+        var c1 = worker.claimChecks("rw-1", "PAYMENT", 10).getFirst();
+        assertThat(worker.claimChecks("rw-2", "PAYMENT", 10)).isEmpty();
+
+        jdbcTemplate.update("UPDATE financial_reconciliation_checks SET locked_until = NOW() - INTERVAL '5 seconds' WHERE entity_id = ?", entityId);
+        var c2 = worker.claimChecks("rw-2", "PAYMENT", 10).getFirst();
+        assertThat(c2.fencingToken()).isGreaterThan(c1.fencingToken());
+
+        assertThat(worker.completeCheckFenced("PAYMENT", entityId, "CONSISTENT", "rw-1", c1.fencingToken())).isZero();
+        assertThat(worker.completeCheckFenced("PAYMENT", entityId, "CONSISTENT", "rw-2", c2.fencingToken())).isEqualTo(1);
+    }
+
+    @Test
+    void reconciliationRecoversUnresolvedRefundWhenProcessorSucceeded() {
+        var order = orderService.createOrGetOrder("stall-4-refrec", 10000, "4-rr-" + UUID.randomUUID()).order();
+        var att1 = attemptService.initiateAttempt(order.getId(), "att1-" + UUID.randomUUID(), null, "SUCCESS").attempt();
+        transitionEngine.applyPaymentObservation(new PaymentObservation(
+                "MOCK", order.getId(), att1.getId(), att1.getExternalOperationId(), "ref_1",
+                NormalizedStatus.SUCCEEDED, 10000, "INR", ObservationSource.PAYMENT_SUBMISSION, null, Instant.now(), "c1"));
+
+        UUID att2Id = UUID.randomUUID();
+        jdbcTemplate.update("INSERT INTO payment_attempts (id, order_id, idempotency_key, external_operation_id, processor_ref, amount_paise, status, simulate_mode) VALUES (?, ?, ?, ?, 'ref_2', 10000, 'SUCCEEDED', 'SUCCESS')",
+                att2Id, order.getId(), "k2", "op_2");
+        UUID refundId = refundService.createCorrectiveRefundIfAbsent(order.getId(), att2Id, 10000);
+        jdbcTemplate.update("UPDATE refunds SET status = 'SUBMITTING', updated_at = NOW() - INTERVAL '60 seconds' WHERE id = ?", refundId);
+
+        var mockProc = new com.payonce.processor.PaymentProcessor() {
+            @Override public ProcessorResponse submitPayment(UUID p, UUID o, long a, String op, String m) { return null; }
+            @Override public ProcessorResponse retrievePaymentStatus(UUID p) {
+                return new ProcessorResponse(NormalizedStatus.SUCCEEDED, "MOCK", "op_1", "ref_1", 10000, "INR", "{}");
+            }
+            @Override public ProcessorResponse submitRefund(UUID r, UUID p, long a, String m) { return null; }
+            @Override public ProcessorResponse retrieveRefundStatus(UUID r) {
+                return new ProcessorResponse(NormalizedStatus.SUCCEEDED, "MOCK", "refund_op_" + refundId, "ref_refund_rec",
+                        10000, "INR", "{}", refundId.toString(), att2Id.toString());
+            }
+            @Override public java.util.Set<Capability> capabilities() { return java.util.Set.of(); }
+        };
+        var worker = new FinancialReconciliationWorker(jdbcTemplate, mockProc, transitionEngine, accountingService, refundWorker);
+        worker.audit();
+
+        String refundStatus = jdbcTemplate.queryForObject("SELECT status FROM refunds WHERE id = ?", String.class, refundId);
+        String outboxStatus = jdbcTemplate.queryForObject("SELECT status FROM outbox_tasks WHERE aggregate_id = ?", String.class, refundId);
+        assertThat(refundStatus).isEqualTo("SUCCEEDED");
+        assertThat(outboxStatus).isEqualTo("COMPLETED");
     }
 }

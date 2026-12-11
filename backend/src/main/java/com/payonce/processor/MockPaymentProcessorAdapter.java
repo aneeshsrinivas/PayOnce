@@ -159,8 +159,8 @@ public class MockPaymentProcessorAdapter implements PaymentProcessor {
                         n.path("amountPaise").asLong(0),
                         n.path("currency").asText(null),
                         n.toString(),
-                        n.path("paymentId").asText(null),
-                        refund ? n.path("refundId").asText(null) : null));
+                        refund ? n.path("refundId").asText(null) : null,
+                        n.path("paymentId").asText(null)));
             }
             String next = root.path("nextCursor").isNull() ? null : root.path("nextCursor").asText(null);
             return new LedgerPage(items, next, root.path("hasMore").asBoolean(false));
