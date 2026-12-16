@@ -39,9 +39,17 @@ function lockNameFor(paramOrderId?: string): string {
   return paramOrderId ? `payonce-checkout-${paramOrderId}` : 'payonce-checkout-demo';
 }
 
-function loadCheckout(key: string): CheckoutState | null {
+function loadCheckout(key: string, isDemo: boolean): CheckoutState | null {
   try {
-    const raw = localStorage.getItem(key);
+    let raw = localStorage.getItem(key);
+    if (!raw && isDemo) {
+      const legacy = localStorage.getItem('payonce_active_checkout');
+      if (legacy) {
+        localStorage.setItem(key, legacy);
+        localStorage.removeItem('payonce_active_checkout');
+        raw = legacy;
+      }
+    }
     if (!raw) return null;
     const c = JSON.parse(raw);
     c.orderIdempotencyKey ||= c.idempotencyKey;
@@ -111,27 +119,33 @@ export function CheckoutPage() {
     }
 
     if (c.submissionUncertain && c.attemptIdempotencyKey) {
-      const recoveryMode: SimMode = c.attemptSimulateMode || 'SUCCESS';
-      try {
-        await apiRequest(`/v1/orders/${c.orderId}/attempts`, {
-          method: 'POST',
-          checkoutToken: c.checkoutToken,
-          headers: { 'Idempotency-Key': c.attemptIdempotencyKey },
-          body: JSON.stringify({ simulateMode: recoveryMode }),
-        });
-        c.submissionUncertain = false;
-        saveCheckout(scopeKey, c);
-      } catch (err) {
-        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
-          if (mounted.current && activeScope.current === scopeKey) {
-            setAuthorizationLost(true);
-            setReady(false);
-            setError('Checkout authorization expired or is invalid. Original order and attempt identity are preserved; request a fresh checkout link.');
-          }
-          return;
+      if (!c.attemptSimulateMode) {
+        if (mounted.current && activeScope.current === scopeKey) {
+          setError('Original submission payload is unavailable; checking authoritative order status without re-submitting.');
         }
-        if (!(err instanceof ApiError && err.status === 409)) {
-          throw err;
+      } else {
+        const recoveryMode: SimMode = c.attemptSimulateMode;
+        try {
+          await apiRequest(`/v1/orders/${c.orderId}/attempts`, {
+            method: 'POST',
+            checkoutToken: c.checkoutToken,
+            headers: { 'Idempotency-Key': c.attemptIdempotencyKey },
+            body: JSON.stringify({ simulateMode: recoveryMode }),
+          });
+          c.submissionUncertain = false;
+          saveCheckout(scopeKey, c);
+        } catch (err) {
+          if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+            if (mounted.current && activeScope.current === scopeKey) {
+              setAuthorizationLost(true);
+              setReady(false);
+              setError('Checkout authorization expired or is invalid. Original order and attempt identity are preserved; request a fresh checkout link.');
+            }
+            return;
+          }
+          if (!(err instanceof ApiError && err.status === 409)) {
+            throw err;
+          }
         }
       }
     }
@@ -189,7 +203,7 @@ export function CheckoutPage() {
     const tick = async () => {
       if (cancelled) return;
       await exclusive(async () => {
-        let c = loadCheckout(scopeKey);
+        let c = loadCheckout(scopeKey, !paramOrderId);
         if (paramOrderId) {
           if (!c || c.orderId !== paramOrderId) {
             c = {
@@ -238,16 +252,27 @@ export function CheckoutPage() {
   }, [paramOrderId, tokenParam, storageKey]);
 
   async function onPay() {
-    if (authorizationLost) return;
     const scopeKey = storageKey;
     await exclusive(async () => {
-      const c = loadCheckout(scopeKey);
+      if (authorizationLost) return;
+      const c = loadCheckout(scopeKey, !paramOrderId);
       if (!c?.orderId) return;
-      if (!c.attemptIdempotencyKey || (order?.retryAllowed && !c.submissionUncertain)) {
+      const latest = await apiRequest<OrderView>(`/v1/orders/${c.orderId}`, {
+        checkoutToken: c.checkoutToken,
+      });
+      if (!latest.paymentAllowed && !latest.retryAllowed) {
+        setOrder(latest);
+        return;
+      }
+      if (!c.attemptIdempotencyKey || (latest.retryAllowed && !c.submissionUncertain)) {
         c.attemptIdempotencyKey = crypto.randomUUID();
         c.attemptSimulateMode = simulateMode;
       }
-      const modeToSend: SimMode = c.attemptSimulateMode || simulateMode;
+      if (!c.attemptSimulateMode) {
+        setError('Original submission payload is unavailable; cannot safely replay.');
+        return;
+      }
+      const modeToSend: SimMode = c.attemptSimulateMode;
       c.submissionUncertain = true;
       saveCheckout(scopeKey, c);
       setError('');
@@ -275,10 +300,6 @@ export function CheckoutPage() {
   async function onNewCheckout() {
     if (paramOrderId) return;
     const scopeKey = storageKey;
-    const existing = loadCheckout(scopeKey);
-    if (existing?.submissionUncertain || (order && PENDING_STATES.has(order.status)) || authorizationLost) {
-      return;
-    }
     const parsedPaise = parseCustomAmountPaise(customAmount);
     if (parsedPaise === null) {
       setAmountError('Enter a valid amount between ₹20.00 and ₹2,000.00 (max 2 decimals).');
@@ -286,6 +307,19 @@ export function CheckoutPage() {
     }
     setAmountError('');
     await exclusive(async () => {
+      const existing = loadCheckout(scopeKey, true);
+      if (existing?.submissionUncertain || authorizationLost) {
+        return;
+      }
+      if (existing?.orderId) {
+        const latest = await apiRequest<OrderView>(`/v1/orders/${existing.orderId}`, {
+          checkoutToken: existing.checkoutToken,
+        });
+        if (PENDING_STATES.has(latest.status)) {
+          setOrder(latest);
+          return;
+        }
+      }
       const c: CheckoutState = {
         orderIdempotencyKey: crypto.randomUUID(),
         orderId: null,
@@ -300,7 +334,7 @@ export function CheckoutPage() {
     });
   }
 
-  const persisted = loadCheckout(storageKey);
+  const persisted = loadCheckout(storageKey, !paramOrderId);
   const isUnresolved = Boolean(persisted?.submissionUncertain || (order && PENDING_STATES.has(order.status)));
   const canPay = Boolean(order && ready && !authorizationLost && (order.paymentAllowed || order.retryAllowed) && !busy);
   const canNewCheckout = Boolean(!paramOrderId && !busy && !isUnresolved && !authorizationLost);

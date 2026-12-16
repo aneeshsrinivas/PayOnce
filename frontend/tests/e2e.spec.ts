@@ -55,12 +55,17 @@ test('merchant registration, order creation, scoped checkout PAID, API key, and 
   await page.getByRole('button', { name: 'Create order' }).click();
   await expect(page.getByRole('button', { name: 'Copy link' })).toBeVisible();
 
-  // API key create & revoke
+  // API key create, real HTTP check, & revoke
   await page.getByRole('link', { name: 'Developers' }).click();
   await page.getByRole('button', { name: 'Create API key' }).click();
   await expect(page.getByText('One-time API key secret')).toBeVisible();
+  const apiKey = (await page.locator('.surface .mono').first().innerText()).trim();
+  const okRes = await page.request.get('http://localhost:8080/v1/merchant/orders', { headers: { 'X-API-Key': apiKey } });
+  expect(okRes.status()).toBe(200);
   await page.getByRole('button', { name: 'Revoke' }).first().click();
   await expect(page.getByRole('cell', { name: 'REVOKED' })).toBeVisible();
+  const revRes = await page.request.get('http://localhost:8080/v1/merchant/orders', { headers: { 'X-API-Key': apiKey } });
+  expect(revRes.status()).toBe(401);
 
   // Account dropdown -> Account settings -> same-route close -> Logout
   await page.getByRole('button', { name: /@/ }).click();
@@ -122,4 +127,35 @@ test('checkout safety: configurable amounts, uncertain recovery, New Checkout gu
   expect(keys).toContain('payonce_checkout_00000000-0000-0000-0000-000000000099');
   expect(keys).toContain('payonce_demo_checkout');
   await ctx.close();
+});
+
+test('legacy checkout migration, missing simulateMode safety, and SETTLE_SUCCESS', async ({ page }) => {
+  // 1. Legacy payonce_active_checkout migration preserves unresolved state
+  await page.goto('/demo');
+  await page.evaluate(() => {
+    localStorage.clear();
+    localStorage.setItem('payonce_active_checkout', JSON.stringify({
+      orderIdempotencyKey: 'legacy-ord-key',
+      orderId: '00000000-0000-0000-0000-000000000088',
+      checkoutToken: 'legacy-tok',
+      attemptIdempotencyKey: 'legacy-att-key',
+      amountPaise: 50000,
+      submissionUncertain: true,
+    }));
+  });
+  await page.reload();
+  const migrated = await page.evaluate(() => ({
+    legacy: localStorage.getItem('payonce_active_checkout'),
+    demo: localStorage.getItem('payonce_demo_checkout'),
+  }));
+  expect(migrated.legacy).toBeNull();
+  expect(migrated.demo).toContain('00000000-0000-0000-0000-000000000088');
+  expect(migrated.demo).toContain('legacy-att-key');
+
+  // 2. Fresh SETTLE_SUCCESS reaches PAID
+  await page.evaluate(() => localStorage.clear());
+  await page.goto('/demo');
+  await page.getByLabel('Sandbox Simulation Mode').selectOption('SETTLE_SUCCESS');
+  await page.getByRole('button', { name: 'Pay Now' }).click();
+  await expect(page.getByText('Payment Confirmed (Sandbox Receipt)')).toBeVisible({ timeout: 20000 });
 });

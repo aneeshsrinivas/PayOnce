@@ -164,7 +164,9 @@ export function PrivacyPage() {
         <Breadcrumb current="Privacy" />
         <h1 style={{ fontSize: '2rem', marginBottom: 14 }}>Privacy &amp; Storage</h1>
         <p style={{ color: 'var(--text-secondary)' }}>
-          PayOnce stores active checkout recovery state in <span className="mono">localStorage</span> under <span className="mono">payonce_active_checkout</span>. Merchant access tokens are kept in memory only. Optional analytics is disabled by default.
+          PayOnce stores scoped checkout recovery state in <span className="mono">localStorage</span> under{' '}
+          <span className="mono">payonce_demo_checkout</span> and <span className="mono">payonce_checkout_&lt;orderId&gt;</span>{' '}
+          (migrating any legacy <span className="mono">payonce_active_checkout</span> entry). Merchant access and refresh tokens are kept in memory only; refreshing the browser clears the merchant session and requires re-authentication. Optional analytics is disabled by default.
         </p>
       </div>
     </PublicLayout>
