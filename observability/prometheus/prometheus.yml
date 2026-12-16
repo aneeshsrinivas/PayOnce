@@ -11,6 +11,6 @@ scrape_configs:
     params: {}
     http_headers:
       X-Prometheus-Token:
-        values: ['dev-prometheus-scrape-token']
+        values: ['dev-prometheus-scrape-token-change-me']
     static_configs:
       - targets: ['host.docker.internal:8080']

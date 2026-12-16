@@ -4,16 +4,21 @@ import com.payonce.attempts.PaymentAttemptEntity;
 import com.payonce.attempts.PaymentAttemptRepository;
 import com.payonce.orders.OrderEntity;
 import com.payonce.orders.OrderRepository;
+import com.payonce.observability.PayOnceMetrics;
 import com.payonce.processor.PaymentProcessor;
 import com.payonce.refunds.RefundService;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 
 @Service
@@ -38,16 +43,28 @@ public class TransitionEngine {
     private final PaymentAttemptRepository attemptRepository;
     private final RefundService refundService;
     private final JdbcTemplate jdbcTemplate;
+    private final PayOnceMetrics metrics;
 
     public TransitionEngine(
             OrderRepository orderRepository,
             PaymentAttemptRepository attemptRepository,
             RefundService refundService,
             JdbcTemplate jdbcTemplate) {
+        this(orderRepository, attemptRepository, refundService, jdbcTemplate, null);
+    }
+
+    @Autowired
+    public TransitionEngine(
+            OrderRepository orderRepository,
+            PaymentAttemptRepository attemptRepository,
+            RefundService refundService,
+            JdbcTemplate jdbcTemplate,
+            ObjectProvider<PayOnceMetrics> metricsProvider) {
         this.orderRepository = orderRepository;
         this.attemptRepository = attemptRepository;
         this.refundService = refundService;
         this.jdbcTemplate = jdbcTemplate;
+        this.metrics = metricsProvider != null ? metricsProvider.getIfAvailable() : null;
     }
 
     @Transactional
@@ -161,6 +178,7 @@ public class TransitionEngine {
 
             recordTransition(order.getId(), attempt.getId(), prevOrderStatus, "PAID", "PROCESSOR_SUCCEEDED",
                     obs.source().name(), obs.source().name(), obs.correlationId());
+            recordOutcomeAfterCommit("PAID");
             return new ObservationResult(ObservationOutcome.APPLIED, "PAID", "SUCCEEDED", "Order marked PAID");
         }
 
@@ -186,6 +204,7 @@ public class TransitionEngine {
                 orderRepository.save(order);
                 recordTransition(order.getId(), attempt.getId(), prevOrderStatus, "FAILED", "PROCESSOR_FAILED",
                         obs.source().name(), obs.source().name(), obs.correlationId());
+                recordOutcomeAfterCommit("FAILED");
             }
             return new ObservationResult(ObservationOutcome.APPLIED, order.getStatus(), "FAILED", "Attempt marked FAILED");
         }
@@ -206,5 +225,29 @@ public class TransitionEngine {
                 INSERT INTO transition_logs (order_id, attempt_id, from_state, to_state, trigger_event, actor, observation_source, correlation_id)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """, orderId, attemptId, fromState, toState, trigger, actor, source, correlationId);
+    }
+
+    private void recordOutcomeAfterCommit(String outcome) {
+        if (metrics == null) {
+            return;
+        }
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    try {
+                        metrics.recordPaymentOutcome(outcome);
+                    } catch (Exception ignored) {
+                        // Telemetry failure must never alter financial outcomes
+                    }
+                }
+            });
+        } else {
+            try {
+                metrics.recordPaymentOutcome(outcome);
+            } catch (Exception ignored) {
+                // Telemetry failure must never alter financial outcomes
+            }
+        }
     }
 }

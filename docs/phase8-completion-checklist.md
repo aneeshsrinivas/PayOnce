@@ -1,8 +1,13 @@
-# PayOnce Phase 8 Completion Checklist
+# Phase 8 Observability Completion Checklist
 
-- [x] `CorrelationIdFilter` + `logback-spring.xml` (`traceId`, `spanId`, `correlationId`, injection sanitization)
-- [x] `PayOnceMetrics` (payment attempts, outcomes, processor requests/latency, outbox pending, reconciliation checks/findings, auth & rate-limit)
-- [x] Prometheus (`9090`), Tempo (`3200`/`4318`), Grafana (`3000`) in `docker-compose.yml` (`observability` profile)
-- [x] 4 provisioned Grafana dashboards (`System & Payment Overview`, `Payment Reliability`, `Workers & Refunds`, `Financial Reconciliation`)
-- [x] Alert rules in `observability/prometheus/alerts.yml`
-- [x] `Phase8ObservabilityIntegrationTest` + `scripts/verify-phase8.ps1` + Phase 8 docs
+| Requirement | Implementation File | Test / Verification | Status |
+|---|---|---|---|
+| Commit-aware payment outcome metrics | `backend/src/main/java/com/payonce/transitions/TransitionEngine.java` | `Phase8ObservabilityIntegrationTest.paymentOutcomeIncrementsOnlyAfterCommitAndNotOnRollbackOrDuplicateCallback` | PASS |
+| Bounded metric cardinality | `backend/src/main/java/com/payonce/observability/PayOnceMetrics.java` | `Phase8ObservabilityIntegrationTest.metricsCardinalityRemainsBoundedAcross1000ArbitraryLabels` | PASS |
+| Refund & processor latency metrics | `RefundService.java`, `RefundWorker.java`, `MockPaymentProcessorAdapter.java` | `Phase8ObservabilityIntegrationTest.refundObligationsCompletedAndProcessorLatencyAreRecordedSeparately` | PASS |
+| Authenticated Prometheus scraping | `SecurityConfig.java` | `Phase8ObservabilityIntegrationTest.healthEndpointIsAccessibleAndPrometheusRequiresAuth` | PASS |
+| Python OTLP server spans & W3C traceparent | `mock-processor/app.py`, `docker-compose.yml` | `python -m unittest test_processor.py` (10/10) | PASS |
+| Full Java regression suite | `backend/` | `.\mvnw.cmd test` (67/67) | PASS |
+| Frontend build & Playwright E2E | `frontend/` | `npm run build` + `npx playwright test` (4/4) | PASS |
+| Prometheus, Grafana, Tempo health | `docker-compose.yml` | `http://localhost:9090/-/healthy`, `3000/api/health`, `3200/ready` | PASS |
+| Acceptance gate script | `scripts/verify-phase8.ps1` | Created | PASS |
