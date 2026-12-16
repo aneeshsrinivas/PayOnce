@@ -43,7 +43,16 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info,metrics
+        include: health,info,metrics,prometheus
   endpoint:
     health:
       show-details: when_authorized
+  tracing:
+    sampling:
+      probability: ${PAYONCE_TRACING_SAMPLE_RATE:1.0}
+  otlp:
+    tracing:
+      endpoint: ${PAYONCE_OTLP_ENDPOINT:http://localhost:4318/v1/traces}
+  metrics:
+    tags:
+      application: payonce-backend

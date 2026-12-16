@@ -84,7 +84,7 @@ public class SecurityConfig {
                 .referrerPolicy(r -> r.policy(org.springframework.security.web.header.writers.ReferrerPolicyHeaderWriter.ReferrerPolicy.NO_REFERRER))
             )
             .authorizeHttpRequests(auth -> auth
-                .requestMatchers(HttpMethod.GET, "/v1/health", "/actuator/health").permitAll()
+                .requestMatchers(HttpMethod.GET, "/v1/health", "/actuator/health", "/actuator/prometheus").permitAll()
                 .requestMatchers("/actuator/**").hasRole("ADMIN")
                 .requestMatchers("/v1/auth/register", "/v1/auth/login", "/v1/auth/refresh", "/v1/auth/logout").permitAll()
                 .requestMatchers(HttpMethod.POST, "/v1/contact").permitAll()
