@@ -257,6 +257,11 @@ export function CheckoutPage() {
       if (authorizationLost) return;
       const c = loadCheckout(scopeKey, !paramOrderId);
       if (!c?.orderId) return;
+      if (order && order.orderId !== c.orderId) {
+        setError('Displayed order does not match persisted checkout state; refreshed.');
+        await resolveCheckout(c, scopeKey);
+        return;
+      }
       const latest = await apiRequest<OrderView>(`/v1/orders/${c.orderId}`, {
         checkoutToken: c.checkoutToken,
       });

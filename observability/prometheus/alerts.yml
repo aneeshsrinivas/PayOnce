@@ -1,0 +1,38 @@
+groups:
+  - name: payonce_alerts
+    rules:
+      - alert: PayOnceBackendDown
+        expr: up{job="payonce-backend"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "PayOnce backend scrape target is down"
+      - alert: PayOnceElevatedHttp5xx
+        expr: sum(rate(http_server_requests_seconds_count{status=~"5.."}[5m])) > 0.05
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Elevated HTTP 5xx error rate"
+      - alert: PayOnceOutboxBacklogGrowing
+        expr: payonce_outbox_pending > 50
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PayOnce outbox pending tasks exceed 50"
+      - alert: PayOnceOpenReconciliationFindings
+        expr: payonce_reconciliation_findings_open > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Open financial reconciliation findings detected"
+      - alert: PayOnceRateLimitRejections
+        expr: sum(rate(payonce_security_rate_limit_rejected_total[5m])) > 0.2
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sustained HTTP 429 rate-limit rejections"

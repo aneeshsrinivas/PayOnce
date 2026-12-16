@@ -1,0 +1,29 @@
+{
+  "title": "PayOnce — Workers & Refunds",
+  "uid": "payonce-workers-refunds",
+  "schemaVersion": 39,
+  "version": 1,
+  "panels": [
+    {
+      "id": 1,
+      "title": "Pending Outbox Tasks",
+      "type": "stat",
+      "gridPos": { "x": 0, "y": 0, "w": 8, "h": 8 },
+      "targets": [{ "expr": "payonce_outbox_pending", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "title": "Refund Obligations Created",
+      "type": "stat",
+      "gridPos": { "x": 8, "y": 0, "w": 8, "h": 8 },
+      "targets": [{ "expr": "payonce_refunds_obligations_created_total", "refId": "A" }]
+    },
+    {
+      "id": 3,
+      "title": "Refunds Completed by Status",
+      "type": "stat",
+      "gridPos": { "x": 16, "y": 0, "w": 8, "h": 8 },
+      "targets": [{ "expr": "sum by (status) (payonce_refunds_completed_total)", "refId": "A" }]
+    }
+  ]
+}

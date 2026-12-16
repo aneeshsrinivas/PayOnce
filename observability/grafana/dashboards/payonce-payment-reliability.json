@@ -1,0 +1,29 @@
+{
+  "title": "PayOnce — Payment Reliability",
+  "uid": "payonce-payment-reliability",
+  "schemaVersion": 39,
+  "version": 1,
+  "panels": [
+    {
+      "id": 1,
+      "title": "Payment Attempts Initiated by Mode",
+      "type": "timeseries",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "targets": [{ "expr": "sum by (simulate_mode) (rate(payonce_payments_attempts_initiated_total[1m]))", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "title": "Payment Outcomes",
+      "type": "stat",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "targets": [{ "expr": "sum by (outcome) (payonce_payments_outcomes_total)", "refId": "A" }]
+    },
+    {
+      "id": 3,
+      "title": "Processor Request Latency (p95)",
+      "type": "timeseries",
+      "gridPos": { "x": 0, "y": 8, "w": 24, "h": 8 },
+      "targets": [{ "expr": "histogram_quantile(0.95, sum by (le, operation) (rate(payonce_processor_latency_seconds_bucket[5m])))", "refId": "A" }]
+    }
+  ]
+}
