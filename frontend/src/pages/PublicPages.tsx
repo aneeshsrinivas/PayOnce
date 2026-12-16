@@ -25,10 +25,10 @@ export function FeaturesPage() {
         </p>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: 20 }}>
           {[
-            ['Idempotent Checkout', 'Stable order and attempt idempotency keys with payload-hash conflict detection.', '/developers'],
-            ['Response-Loss Recovery', 'When a processor response is lost, PayOnce retains the operation ID and polls with backoff.', '/how-it-works'],
-            ['Corrective Refunds', 'Duplicate successful collections trigger durable, fenced corrective refunds.', '/security'],
-            ['Independent Reconciliation', 'Periodic ledger discovery and per-entity freshness checks detect discrepancies.', '/demo'],
+            ['Idempotent Checkout', 'Stable order and attempt idempotency keys with payload-hash conflict detection.', '/how-it-works#idempotency'],
+            ['Response-Loss Recovery', 'When a processor response is lost, PayOnce retains the operation ID and polls with backoff.', '/how-it-works#recovery'],
+            ['Corrective Refunds', 'Duplicate successful collections trigger durable, fenced corrective refunds.', '/how-it-works#refunds'],
+            ['Independent Reconciliation', 'Periodic ledger discovery and per-entity freshness checks detect discrepancies.', '/how-it-works#reconciliation'],
           ].map(([title, desc, link]) => (
             <div key={title} className="surface" style={{ padding: 22 }}>
               <h2 style={{ fontSize: '1.15rem', marginBottom: 8 }}>{title}</h2>
@@ -49,11 +49,11 @@ export function HowItWorksPage() {
       <div className="container" style={{ padding: '48px 20px', maxWidth: 820 }}>
         <Breadcrumb current="How It Works" />
         <h1 style={{ fontSize: '2.2rem', marginBottom: 16 }}>How PayOnce Works</h1>
-        <ol style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingLeft: 20, color: 'var(--text-secondary)' }}>
-          <li><strong>Order &amp; Scoped Token:</strong> Creating an order persists an idempotent order record and issues a scoped <span className="mono">X-Checkout-Token</span>.</li>
-          <li><strong>Atomic Attempt Initiation:</strong> PostgreSQL row-level locking ensures only one active attempt is initiated per order.</li>
-          <li><strong>Outbox &amp; Fencing:</strong> Workers claim tasks with <span className="mono">FOR UPDATE SKIP LOCKED</span> and monotonic fencing tokens.</li>
-          <li><strong>Reconciliation:</strong> Independent processor ledger discovery verifies every payment and refund entity.</li>
+        <ol style={{ display: 'flex', flexDirection: 'column', gap: 16, paddingLeft: 20, color: 'var(--text-secondary)', marginBottom: 32 }}>
+          <li id="idempotency"><strong>Idempotent Checkout:</strong> Creating an order persists an idempotent order record with payload-hash conflict detection (<span className="mono">OrderService</span>, <span className="mono">PaymentAttemptService</span>) and issues a scoped <span className="mono">X-Checkout-Token</span>.</li>
+          <li id="recovery"><strong>Response-Loss Recovery:</strong> When a processor response is lost, PayOnce retains the original <span className="mono">external_operation_id</span>, holds the order in <span className="mono">PENDING</span>, and polls authoritative status via <span className="mono">StatusPollingWorker</span> and <span className="mono">OutboxWorker</span>.</li>
+          <li id="refunds"><strong>Corrective Refunds:</strong> Additional successful collections trigger a durable <span className="mono">RefundService</span> obligation executed by <span className="mono">RefundWorker</span> with <span className="mono">FOR UPDATE SKIP LOCKED</span> and monotonic fencing tokens, while protecting the accepted original payment.</li>
+          <li id="reconciliation"><strong>Independent Reconciliation:</strong> <span className="mono">FinancialReconciliationWorker</span> and <span className="mono">OrderFinancialAccountingService</span> verify per-entity processor evidence freshness against the independent SQLite ledger.</li>
         </ol>
       </div>
     </PublicLayout>

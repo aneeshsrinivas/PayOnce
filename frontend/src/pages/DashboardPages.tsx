@@ -32,6 +32,10 @@ function DashboardShell({ title, children }: { title: string; children: React.Re
     };
   }, []);
 
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [loc.pathname]);
+
   if (!user) return <Navigate to="/login" state={{ from: loc.pathname }} replace />;
 
   const initials = user.email.slice(0, 2).toUpperCase();
@@ -74,9 +78,6 @@ function DashboardShell({ title, children }: { title: string; children: React.Re
             </Link>
           ))}
         </nav>
-        <button type="button" onClick={handleLogout} className="btn btn-secondary" style={{ background: 'transparent', color: '#CBD5E1', borderColor: '#334155', justifyContent: 'flex-start' }}>
-          <LogOut size={16} /> Logout
-        </button>
       </aside>
 
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
@@ -112,9 +113,19 @@ function DashboardShell({ title, children }: { title: string; children: React.Re
                 <div style={{ padding: '6px 10px', fontSize: '0.78rem', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
                   {user.email}
                 </div>
-                <Link role="menuitem" to="/dashboard/settings" onClick={() => setMenuOpen(false)} style={{ padding: '8px 10px', borderRadius: 6, fontSize: '0.88rem' }}>
+                <button
+                  role="menuitem"
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    if (loc.pathname !== '/dashboard/settings') {
+                      nav('/dashboard/settings');
+                    }
+                  }}
+                  style={{ textAlign: 'left', background: 'none', border: 'none', padding: '8px 10px', borderRadius: 6, fontSize: '0.88rem', cursor: 'pointer', color: 'var(--text-primary)' }}
+                >
                   Account settings
-                </Link>
+                </button>
                 <button role="menuitem" type="button" onClick={handleLogout} style={{ textAlign: 'left', background: 'none', border: 'none', padding: '8px 10px', borderRadius: 6, fontSize: '0.88rem', color: 'var(--status-error)', cursor: 'pointer', fontWeight: 600 }}>
                   Logout
                 </button>
@@ -360,13 +371,17 @@ export function DeveloperSettingsPage() {
 }
 
 export function SettingsPage() {
-  const { user, logout } = useAuth();
+  const { user } = useAuth();
   const { notify } = useToast();
-  const nav = useNavigate();
 
-  async function handleLogout() {
-    await logout();
-    nav('/login');
+  async function copyMerchantId() {
+    if (!user?.merchantId) return;
+    try {
+      await navigator.clipboard.writeText(user.merchantId);
+      notify('Merchant ID copied', 'success');
+    } catch {
+      notify('Unable to copy to clipboard', 'error');
+    }
   }
 
   return (
@@ -374,9 +389,9 @@ export function SettingsPage() {
       <PageMeta title="Settings — PayOnce" description="Account settings." noindex />
       <div style={{ maxWidth: 680, display: 'flex', flexDirection: 'column', gap: 20 }}>
         <div>
-          <h2 style={{ fontSize: '1.25rem', marginBottom: 6 }}>Account identity &amp; sandbox session</h2>
+          <h2 style={{ fontSize: '1.25rem', marginBottom: 6 }}>Account identity</h2>
           <p style={{ color: 'var(--text-secondary)', fontSize: '0.92rem' }}>
-            Read-only merchant identity details derived from your authenticated PayOnce session.
+            Authenticated merchant details for this sandbox session.
           </p>
         </div>
 
@@ -397,12 +412,7 @@ export function SettingsPage() {
                 type="button"
                 className="btn btn-secondary"
                 style={{ padding: '4px 10px', fontSize: '0.8rem' }}
-                onClick={() => {
-                  if (user?.merchantId) {
-                    navigator.clipboard.writeText(user.merchantId);
-                    notify('Merchant ID copied', 'success');
-                  }
-                }}
+                onClick={copyMerchantId}
               >
                 <Copy size={13} /> Copy
               </button>
@@ -412,12 +422,6 @@ export function SettingsPage() {
             <span style={{ color: 'var(--text-muted)', fontSize: '0.88rem' }}>Environment</span>
             <span style={{ fontSize: '0.88rem', color: 'var(--text-secondary)' }}>Local Sandbox Simulation (No real money)</span>
           </div>
-        </div>
-
-        <div>
-          <button type="button" className="btn btn-secondary" onClick={handleLogout}>
-            <LogOut size={16} /> Sign out of this session
-          </button>
         </div>
       </div>
     </DashboardShell>
