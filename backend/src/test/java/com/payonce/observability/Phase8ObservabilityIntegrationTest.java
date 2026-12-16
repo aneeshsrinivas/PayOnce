@@ -42,12 +42,18 @@ class Phase8ObservabilityIntegrationTest {
     }
 
     @Test
-    void prometheusEndpointIsExposedAndSensitiveActuatorEndpointsRestricted() throws Exception {
+    void prometheusEndpointRequiresMonitoringTokenAndBoundsCardinality() throws Exception {
+        mvc.perform(get("/actuator/prometheus")).andExpect(status().isUnauthorized());
+
         metrics.recordAttemptInitiated("SUCCESS");
-        var prom = mvc.perform(get("/actuator/prometheus"))
+        metrics.recordAttemptInitiated("arbitrary-user-id-12345");
+        var prom = mvc.perform(get("/actuator/prometheus")
+                        .header("X-Prometheus-Token", "dev-prometheus-scrape-token"))
                 .andExpect(status().isOk())
                 .andReturn();
-        assertThat(prom.getResponse().getContentAsString()).contains("payonce_payments_attempts_initiated_total");
+        String body = prom.getResponse().getContentAsString();
+        assertThat(body).contains("payonce_payments_attempts_initiated_total");
+        assertThat(body).doesNotContain("arbitrary-user-id-12345");
 
         mvc.perform(get("/actuator/env")).andExpect(status().isUnauthorized());
     }

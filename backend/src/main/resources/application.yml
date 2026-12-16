@@ -56,3 +56,6 @@ management:
   metrics:
     tags:
       application: payonce-backend
+    distribution:
+      percentiles-histogram:
+        payonce.processor.latency: true

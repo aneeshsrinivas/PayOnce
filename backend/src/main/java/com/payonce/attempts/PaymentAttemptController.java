@@ -65,7 +65,6 @@ public class PaymentAttemptController {
         var res = attemptService.initiateAttempt(orderId, idempotencyKey, payerHash, simMode);
         if (res.type() == PaymentAttemptService.OutcomeType.CREATED) {
             metrics.recordAttemptInitiated(simMode != null ? simMode : "SUCCESS");
-            metrics.recordPaymentOutcome(res.orderStatus());
         }
 
         return switch (res.type()) {
