@@ -98,9 +98,32 @@ export function CheckoutPage() {
         }
       }
     }
-    const current = await apiRequest<OrderView>(`/v1/orders/${c.orderId}`, {
-      checkoutToken: c.checkoutToken,
-    });
+    let current: OrderView;
+    try {
+      current = await apiRequest<OrderView>(`/v1/orders/${c.orderId}`, {
+        checkoutToken: c.checkoutToken,
+      });
+    } catch (err) {
+      if (!paramOrderId && err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+        c.orderIdempotencyKey = crypto.randomUUID();
+        c.orderId = null;
+        c.checkoutToken = null;
+        c.attemptIdempotencyKey = null;
+        c.submissionUncertain = false;
+        saveCheckout(c);
+        const created = await apiRequest<OrderView>('/v1/orders', {
+          method: 'POST',
+          headers: { 'Idempotency-Key': c.orderIdempotencyKey },
+          body: JSON.stringify({ stallId: 'stall-demo', amountPaise: c.amountPaise }),
+        });
+        c.orderId = created.orderId;
+        c.checkoutToken = created.checkoutToken || null;
+        saveCheckout(c);
+        current = created;
+      } else {
+        throw err;
+      }
+    }
     if (mounted.current) {
       setOrder(current);
       setReady(!c.submissionUncertain);

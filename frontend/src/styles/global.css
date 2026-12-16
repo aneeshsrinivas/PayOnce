@@ -39,6 +39,11 @@ a {
   outline-offset: 2px;
 }
 
+input::-ms-reveal,
+input::-ms-clear {
+  display: none;
+}
+
 .skip-link {
   position: absolute;
   left: -9999px;

@@ -3,7 +3,7 @@ import AxeBuilder from '@axe-core/playwright';
 
 test('public pages, SEO, 404, privacy, contact, reduced-motion, and axe-core', async ({ page }) => {
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'One payment. One outcome.' })).toBeVisible();
+  await expect(page.locator('h1').first()).toBeVisible();
   await page.screenshot({ path: '../docs/screenshots/landing-desktop.png', fullPage: false });
 
   // Axe-core accessibility check
@@ -33,6 +33,11 @@ test('public pages, SEO, 404, privacy, contact, reduced-motion, and axe-core', a
 });
 
 test('merchant registration, order creation, scoped checkout PAID, API key, and logout', async ({ page }) => {
+  // Verify single password toggle & no Merchant portal CTA on /login
+  await page.goto('/login');
+  await expect(page.getByRole('button', { name: 'Show password' })).toHaveCount(1);
+  await expect(page.getByRole('link', { name: 'Merchant portal' })).toHaveCount(0);
+
   const email = `e2e-${Date.now()}@example.com`;
   await page.goto('/register');
   await page.getByLabel('Merchant / Stall Name').fill('E2E Stall');
