@@ -24,6 +24,10 @@ export function getAccessToken() {
   return inMemoryAccessToken;
 }
 
+export function getRefreshToken() {
+  return inMemoryRefreshToken;
+}
+
 async function singleFlightRefresh(): Promise<string | null> {
   if (!inMemoryRefreshToken) return null;
   if (!refreshPromise) {

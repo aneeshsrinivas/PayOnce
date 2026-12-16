@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
-import { Menu, LogOut, Copy } from 'lucide-react';
+import { Menu, LogOut, Copy, ChevronDown } from 'lucide-react';
 import { BrandLogo } from '../components/brand/BrandLogo';
 import { PageMeta } from '../components/seo/PageMeta';
 import { useAuth } from '../features/auth/AuthContext';
@@ -12,8 +12,33 @@ function DashboardShell({ title, children }: { title: string; children: React.Re
   const loc = useLocation();
   const nav = useNavigate();
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
 
-  if (!user) return <Navigate to="/login" replace />;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    const onClick = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    document.addEventListener('mousedown', onClick);
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.removeEventListener('mousedown', onClick);
+    };
+  }, []);
+
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [loc.pathname]);
+
+  if (!user) return <Navigate to="/login" state={{ from: loc.pathname }} replace />;
+
+  const initials = user.email.slice(0, 2).toUpperCase();
 
   const links = [
     ['/dashboard', 'Overview'],
@@ -43,7 +68,7 @@ function DashboardShell({ title, children }: { title: string; children: React.Re
               style={{
                 padding: '8px 12px',
                 borderRadius: 'var(--radius-sm)',
-                background: loc.pathname === to ? 'rgba(36, 91, 255, 0.22)' : 'transparent',
+                background: loc.pathname === to ? 'rgba(240, 68, 5, 0.25)' : 'transparent',
                 color: loc.pathname === to ? '#FFFFFF' : '#CBD5E1',
                 fontSize: '0.9rem',
                 fontWeight: 500,
@@ -53,9 +78,6 @@ function DashboardShell({ title, children }: { title: string; children: React.Re
             </Link>
           ))}
         </nav>
-        <button type="button" onClick={handleLogout} className="btn btn-secondary" style={{ background: 'transparent', color: '#CBD5E1', borderColor: '#334155', justifyContent: 'flex-start' }}>
-          <LogOut size={16} /> Logout
-        </button>
       </aside>
 
       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', minWidth: 0 }}>
@@ -66,14 +88,54 @@ function DashboardShell({ title, children }: { title: string; children: React.Re
             </button>
             <h1 style={{ fontSize: '1.25rem' }}>{title}</h1>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, position: 'relative' }} ref={menuRef}>
             <span className="badge badge-neutral">SANDBOX</span>
-            <span style={{ fontSize: '0.86rem', color: 'var(--text-secondary)' }}>{user.email}</span>
+            <button
+              type="button"
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((v) => !v)}
+              className="btn btn-secondary"
+              style={{ padding: '6px 10px', gap: 8, borderRadius: 999 }}
+            >
+              <span style={{ width: 24, height: 24, borderRadius: '50%', background: '#191923', color: '#fff', fontSize: '0.72rem', fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' }}>
+                {initials}
+              </span>
+              <span style={{ fontSize: '0.84rem', maxWidth: 160, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{user.email}</span>
+              <ChevronDown size={14} />
+            </button>
+            {menuOpen && (
+              <div
+                role="menu"
+                className="surface"
+                style={{ position: 'absolute', right: 0, top: '110%', minWidth: 210, padding: 8, zIndex: 100, display: 'flex', flexDirection: 'column', gap: 4 }}
+              >
+                <div style={{ padding: '6px 10px', fontSize: '0.78rem', color: 'var(--text-muted)', borderBottom: '1px solid var(--border-subtle)' }}>
+                  {user.email}
+                </div>
+                <button
+                  role="menuitem"
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    if (loc.pathname !== '/dashboard/settings') {
+                      nav('/dashboard/settings');
+                    }
+                  }}
+                  style={{ textAlign: 'left', background: 'none', border: 'none', padding: '8px 10px', borderRadius: 6, fontSize: '0.88rem', cursor: 'pointer', color: 'var(--text-primary)' }}
+                >
+                  Account settings
+                </button>
+                <button role="menuitem" type="button" onClick={handleLogout} style={{ textAlign: 'left', background: 'none', border: 'none', padding: '8px 10px', borderRadius: 6, fontSize: '0.88rem', color: 'var(--status-error)', cursor: 'pointer', fontWeight: 600 }}>
+                  Logout
+                </button>
+              </div>
+            )}
           </div>
         </header>
 
         {drawerOpen && (
-          <nav style={{ background: 'var(--bg-ink)', color: '#fff', padding: 16, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <nav className="dash-mobile-nav" style={{ background: 'var(--bg-ink)', color: '#fff', padding: 16, display: 'flex', flexDirection: 'column', gap: 8 }}>
             {links.map(([to, label]) => (
               <Link key={to} to={to} onClick={() => setDrawerOpen(false)} style={{ padding: '6px 8px' }}>{label}</Link>
             ))}
@@ -142,7 +204,7 @@ export function DashboardOverviewPage() {
 export function OrdersPage() {
   const { notify } = useToast();
   const [orders, setOrders] = useState<any[]>([]);
-  const [amountRupees, setAmountRupees] = useState('100');
+  const [amountRupees, setAmountRupees] = useState('749.50');
   const [stallId, setStallId] = useState('stall-1');
   const [lastCheckoutUrl, setLastCheckoutUrl] = useState('');
 
@@ -173,7 +235,7 @@ export function OrdersPage() {
       <PageMeta title="Orders — PayOnce" description="Manage sandbox orders." noindex />
       <form onSubmit={createOrder} className="surface" style={{ padding: 18, marginBottom: 20, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
         <label>Stall ID <input value={stallId} onChange={(e) => setStallId(e.target.value)} style={{ display: 'block', padding: 8, marginTop: 4 }} /></label>
-        <label>Amount (INR) <input type="number" min="20" max="2000" value={amountRupees} onChange={(e) => setAmountRupees(e.target.value)} style={{ display: 'block', padding: 8, marginTop: 4 }} /></label>
+        <label>Amount (INR) <input type="number" min="20" max="2000" step="0.01" value={amountRupees} onChange={(e) => setAmountRupees(e.target.value)} style={{ display: 'block', padding: 8, marginTop: 4 }} /></label>
         <button type="submit" className="btn btn-primary">Create order</button>
       </form>
       {lastCheckoutUrl && (
@@ -310,13 +372,57 @@ export function DeveloperSettingsPage() {
 
 export function SettingsPage() {
   const { user } = useAuth();
+  const { notify } = useToast();
+
+  async function copyMerchantId() {
+    if (!user?.merchantId) return;
+    try {
+      await navigator.clipboard.writeText(user.merchantId);
+      notify('Merchant ID copied', 'success');
+    } catch {
+      notify('Unable to copy to clipboard', 'error');
+    }
+  }
+
   return (
     <DashboardShell title="Account Settings">
       <PageMeta title="Settings — PayOnce" description="Account settings." noindex />
-      <div className="surface" style={{ padding: 24, maxWidth: 520 }}>
-        <div><strong>Email:</strong> {user?.email}</div>
-        <div style={{ marginTop: 8 }}><strong>Role:</strong> <span className="mono">{user?.role}</span></div>
-        <div style={{ marginTop: 8 }}><strong>Merchant ID:</strong> <span className="mono">{user?.merchantId}</span></div>
+      <div style={{ maxWidth: 680, display: 'flex', flexDirection: 'column', gap: 20 }}>
+        <div>
+          <h2 style={{ fontSize: '1.25rem', marginBottom: 6 }}>Account identity</h2>
+          <p style={{ color: 'var(--text-secondary)', fontSize: '0.92rem' }}>
+            Authenticated merchant details for this sandbox session.
+          </p>
+        </div>
+
+        <div className="surface" style={{ padding: 24, display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, paddingBottom: 12, borderBottom: '1px solid var(--border-subtle)' }}>
+            <span style={{ color: 'var(--text-muted)', fontSize: '0.88rem' }}>Email address</span>
+            <strong>{user?.email}</strong>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, paddingBottom: 12, borderBottom: '1px solid var(--border-subtle)' }}>
+            <span style={{ color: 'var(--text-muted)', fontSize: '0.88rem' }}>Merchant role</span>
+            <span className="badge badge-neutral">{user?.role}</span>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, paddingBottom: 12, borderBottom: '1px solid var(--border-subtle)' }}>
+            <span style={{ color: 'var(--text-muted)', fontSize: '0.88rem' }}>Merchant identifier</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <span className="mono" style={{ fontSize: '0.84rem' }}>{user?.merchantId}</span>
+              <button
+                type="button"
+                className="btn btn-secondary"
+                style={{ padding: '4px 10px', fontSize: '0.8rem' }}
+                onClick={copyMerchantId}
+              >
+                <Copy size={13} /> Copy
+              </button>
+            </div>
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8 }}>
+            <span style={{ color: 'var(--text-muted)', fontSize: '0.88rem' }}>Environment</span>
+            <span style={{ fontSize: '0.88rem', color: 'var(--text-secondary)' }}>Local Sandbox Simulation (No real money)</span>
+          </div>
+        </div>
       </div>
     </DashboardShell>
   );

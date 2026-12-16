@@ -1,21 +1,21 @@
 :root {
-  --bg-canvas: #F7F8FA;
+  --bg-canvas: #F5F7F0;
   --bg-surface: #FFFFFF;
-  --bg-ink: #0B1220;
-  --bg-navy: #101B2D;
-  --bg-subtle: #EEF2F6;
+  --bg-ink: #10110D;
+  --bg-navy: #191923;
+  --bg-subtle: #E6E9E0;
 
-  --text-primary: #0B1220;
-  --text-secondary: #475569;
-  --text-muted: #64748B;
+  --text-primary: #10110D;
+  --text-secondary: #41453D;
+  --text-muted: #595E54;
   --text-inverse: #FFFFFF;
 
-  --brand-primary: #245BFF;
-  --brand-primary-hover: #1A46CC;
-  --brand-soft: #EEF4FF;
+  --brand-primary: #10110D;
+  --brand-primary-hover: #34362E;
+  --brand-soft: #F0C2A8;
 
-  --border-subtle: #DCE2EA;
-  --border-strong: #CBD5E1;
+  --border-subtle: #DDE1D7;
+  --border-strong: #C5C9BE;
 
   --status-success: #087F5B;
   --status-success-bg: #E6F7F1;
@@ -28,8 +28,8 @@
   --font-sans: 'Inter', system-ui, -apple-system, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
 
-  --radius-sm: 6px;
-  --radius-md: 10px;
+  --radius-sm: 10px;
+  --radius-md: 12px;
   --radius-lg: 14px;
 
   --shadow-sm: 0 1px 2px rgba(11, 18, 32, 0.05);

@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState } from 'react';
-import { apiRequest, setAuthTokens } from '../../lib/api/client';
+import { apiRequest, getRefreshToken, setAuthTokens } from '../../lib/api/client';
 
 export type AuthUser = {
   userId: string;
@@ -57,7 +57,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     try {
       await apiRequest('/v1/auth/logout', {
         method: 'POST',
-        body: JSON.stringify({ refreshToken }),
+        body: JSON.stringify({ refreshToken: getRefreshToken() }),
       });
     } finally {
       setAuthTokens(null, null);
