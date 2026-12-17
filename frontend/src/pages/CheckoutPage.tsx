@@ -368,6 +368,10 @@ export function CheckoutPage() {
                 Order: {order.orderId}
               </div>
             </>
+          ) : authorizationLost ? (
+            <p style={{ color: 'var(--text-secondary)' }}>
+              Checkout authorization expired or is invalid. Original order and attempt identity are preserved.
+            </p>
           ) : (
             <p style={{ color: 'var(--text-secondary)' }}>Loading checkout...</p>
           )}

@@ -201,14 +201,68 @@ class MockProcessorTests(unittest.TestCase):
             c_big, _ = app.list_ledger_items("payments", cursor=0, limit=101, db_path=db)
             self.assertEqual(c_big, 400)
 
-
-if __name__ == "__main__":
-    unittest.main()
-
-
     def test_server_span_context_manager_does_not_fail(self):
         from telemetry import start_server_span
         tid = "a" * 32
         psid = "b" * 16
         with start_server_span("POST", "/payments", {"traceparent": f"00-{tid}-{psid}-01"}):
             pass
+
+    def test_server_span_in_memory_exporter_preserves_trace_and_parent(self):
+        import telemetry
+        from opentelemetry.sdk.trace import TracerProvider
+        from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+        from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+        from opentelemetry.trace import SpanKind
+
+        exporter = InMemorySpanExporter()
+        provider = TracerProvider()
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+        orig_tracer = telemetry._tracer
+        telemetry._tracer = provider.get_tracer("test.tracer")
+        try:
+            tid = "11112222333344445555666677778888"
+            psid = "9999aaaabbbbcccc"
+            with telemetry.start_server_span("POST", "/payments?foo=bar", {"traceparent": f"00-{tid}-{psid}-01"}) as span:
+                self.assertIsNotNone(span)
+            spans = exporter.get_finished_spans()
+            self.assertEqual(len(spans), 1)
+            finished = spans[0]
+            self.assertEqual(finished.kind, SpanKind.SERVER)
+            self.assertEqual(finished.name, "POST /payments")
+            self.assertEqual(format(finished.context.trace_id, "032x"), tid)
+            self.assertIsNotNone(finished.parent)
+            self.assertEqual(format(finished.parent.span_id, "016x"), psid)
+            self.assertTrue(finished.context.trace_flags.sampled)
+        finally:
+            telemetry._tracer = orig_tracer
+            provider.shutdown()
+
+    def test_telemetry_failure_does_not_interrupt_payment_processing(self):
+        import app
+        import telemetry
+
+        class BrokenTracer:
+            def start_as_current_span(self, *args, **kwargs):
+                raise RuntimeError("simulated_otel_failure")
+
+        orig_tracer = telemetry._tracer
+        telemetry._tracer = BrokenTracer()
+        try:
+            with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+                db = os.path.join(tmp, "otel_fail.db")
+                app.init_db(db)
+                with telemetry.start_server_span("POST", "/payments", {}) as span:
+                    self.assertIsNone(span)
+                    code, body = app.create_payment(
+                        {"paymentId": "p-otel", "orderId": "o-otel", "amountPaise": 5000, "currency": "INR", "externalOperationId": "op-otel", "simulateMode": "SUCCESS"},
+                        db_path=db,
+                    )
+                self.assertEqual(code, 200)
+                self.assertEqual(body["status"], "SUCCEEDED")
+        finally:
+            telemetry._tracer = orig_tracer
+
+
+if __name__ == "__main__":
+    unittest.main()

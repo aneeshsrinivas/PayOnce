@@ -1,9 +1,10 @@
-$ErrorActionPreference = "Stop"
+﻿$ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 
 $branch = (git -C $root branch --show-current).Trim()
-if ($branch -ne "feature/phase8-observability") {
-    Write-Error "Wrong branch '$branch'. Expected 'feature/phase8-observability'."
+$allowedBranches = @("feature/phase8-observability", "feature/phase9-deployment-readiness")
+if ($allowedBranches -notcontains $branch) {
+    Write-Error "Wrong branch '$branch'. Expected one of: $($allowedBranches -join ', ')."
     exit 1
 }
 
@@ -32,8 +33,14 @@ Invoke-RestMethod -Uri "http://localhost:3000/api/health" -TimeoutSec 3 | Out-Nu
 Invoke-RestMethod -Uri "http://localhost:3200/ready" -TimeoutSec 3 | Out-Null
 
 $jarPath = "$root\backend\target\payonce-backend-0.1.0-SNAPSHOT.jar"
-if (-not (Test-Path $jarPath)) {
-    Write-Host "4. Executable JAR missing; building backend..."
+$needsBuild = $true
+if (Test-Path $jarPath) {
+    $jarItem = Get-Item $jarPath
+    $newestSource = Get-ChildItem "$root\backend\src\main" -Recurse -File | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($jarItem.LastWriteTime -ge $newestSource.LastWriteTime) { $needsBuild = $false }
+}
+if ($needsBuild) {
+    Write-Host "4. Executable JAR missing or stale relative to source; building backend..."
     Push-Location "$root\backend"
     & .\mvnw.cmd package -DskipTests
     $buildCode = $LASTEXITCODE
