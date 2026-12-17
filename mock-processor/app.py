@@ -14,6 +14,7 @@ import urllib.request
 import uuid
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from telemetry import start_server_span
 
 PORT = int(os.environ.get("MOCK_PROCESSOR_PORT", "8090"))
 DB_PATH = os.environ.get("MOCK_LEDGER_DB", "/data/mock_ledger.db")
@@ -385,6 +386,10 @@ class MockProcessorHandler(BaseHTTPRequestHandler):
         return json.loads(raw.decode("utf-8"))
 
     def do_GET(self):
+        with start_server_span("GET", self.path, self.headers):
+            self._do_GET_inner()
+
+    def _do_GET_inner(self):
         try:
             if self.path == "/health":
                 return self._send_json(200, {"status": "UP", "service": "mock-processor", "storage": "sqlite-wal"})
@@ -425,6 +430,10 @@ class MockProcessorHandler(BaseHTTPRequestHandler):
             return self._send_json(500, {"error": "internal_processor_error"})
 
     def do_POST(self):
+        with start_server_span("POST", self.path, self.headers):
+            self._do_POST_inner()
+
+    def _do_POST_inner(self):
         try:
             data = self._read_json()
             if data is None:

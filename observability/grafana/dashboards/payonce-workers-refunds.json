@@ -16,7 +16,7 @@
       "title": "Refund Obligations Created",
       "type": "stat",
       "gridPos": { "x": 8, "y": 0, "w": 8, "h": 8 },
-      "targets": [{ "expr": "payonce_refunds_obligations_created_total", "refId": "A" }]
+      "targets": [{ "expr": "sum(payonce_refunds_obligations_total)", "refId": "A" }]
     },
     {
       "id": 3,

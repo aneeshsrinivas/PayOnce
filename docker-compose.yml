@@ -26,6 +26,8 @@ services:
     environment:
       MOCK_PROCESSOR_PORT: 8090
       MOCK_LEDGER_DB: /data/mock_ledger.db
+      OTEL_SERVICE_NAME: payonce-mock-processor
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-http://tempo:4318/v1/traces}
     volumes:
       - mockdata:/data
     ports:

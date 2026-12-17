@@ -52,8 +52,12 @@ $results = @()
 # EXP-01: Normal successful payment
 $before01 = Get-PromMetricValue "payonce_payments_outcomes_total"
 $r01 = New-DemoOrderAndPay -SimulateMode "SUCCESS"
-Start-Sleep -Seconds 2
-$ord01 = Invoke-RestMethod -Uri "$backendUrl/v1/orders/$($r01.order.orderId)" -Headers @{ "Authorization" = "Bearer $jwt" }
+$ord01 = $null
+for ($i = 0; $i -lt 10; $i++) {
+    Start-Sleep -Seconds 2
+    $ord01 = Invoke-RestMethod -Uri "$backendUrl/v1/orders/$($r01.order.orderId)" -Headers @{ "Authorization" = "Bearer $jwt" }
+    if ($ord01.status -eq "PAID") { break }
+}
 $after01 = $before01
 for ($i = 0; $i -lt 10; $i++) {
     Start-Sleep -Seconds 2

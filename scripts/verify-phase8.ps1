@@ -28,7 +28,18 @@ Invoke-RestMethod -Uri "http://localhost:8080/v1/health" | Out-Null
 Invoke-RestMethod -Uri "http://localhost:8090/health" | Out-Null
 Invoke-RestMethod -Uri "http://localhost:9090/-/healthy" | Out-Null
 Invoke-RestMethod -Uri "http://localhost:3000/api/health" | Out-Null
-Invoke-RestMethod -Uri "http://localhost:3200/ready" | Out-Null
+$tempoReady = $false
+for ($i = 0; $i -lt 15; $i++) {
+    try {
+        $tr = Invoke-RestMethod -Uri "http://localhost:3200/ready" -TimeoutSec 3
+        if ($tr -match "ready") { $tempoReady = $true; break }
+    } catch {}
+    Start-Sleep -Seconds 2
+}
+if (-not $tempoReady) {
+    Write-Error "Tempo did not become ready within 30s"
+    exit 1
+}
 
 Write-Host "=== 6. Phase 8 Controlled Experiments ==="
 & powershell -ExecutionPolicy Bypass -File "$PSScriptRoot\run-phase8-experiments.ps1"

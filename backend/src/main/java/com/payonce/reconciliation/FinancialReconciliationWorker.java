@@ -1,5 +1,6 @@
 package com.payonce.reconciliation;
 
+import com.payonce.observability.PayOnceMetrics;
 import com.payonce.processor.PaymentProcessor;
 import com.payonce.processor.PaymentProcessor.ProcessorResponse;
 import com.payonce.processor.PaymentProcessor.NormalizedStatus;
@@ -27,6 +28,7 @@ public class FinancialReconciliationWorker {
     private final OrderFinancialAccountingService accountingService;
     private final RefundWorker refundWorker;
     private final TransactionTemplate txTemplate;
+    private final PayOnceMetrics metrics;
     private final String workerId = "recon-worker-" + UUID.randomUUID().toString().substring(0, 8);
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -36,13 +38,25 @@ public class FinancialReconciliationWorker {
             TransitionEngine transitionEngine,
             OrderFinancialAccountingService accountingService,
             RefundWorker refundWorker,
-            TransactionTemplate txTemplate) {
+            TransactionTemplate txTemplate,
+            org.springframework.beans.factory.ObjectProvider<PayOnceMetrics> metricsProvider) {
         this.jdbc = jdbc;
         this.processor = processor;
         this.transitionEngine = transitionEngine;
         this.accountingService = accountingService;
         this.refundWorker = refundWorker;
         this.txTemplate = txTemplate;
+        this.metrics = metricsProvider != null ? metricsProvider.getIfAvailable() : null;
+    }
+
+    public FinancialReconciliationWorker(
+            JdbcTemplate jdbc,
+            PaymentProcessor processor,
+            TransitionEngine transitionEngine,
+            OrderFinancialAccountingService accountingService,
+            RefundWorker refundWorker,
+            TransactionTemplate txTemplate) {
+        this(jdbc, processor, transitionEngine, accountingService, refundWorker, txTemplate, null);
     }
 
     public FinancialReconciliationWorker(
@@ -232,6 +246,9 @@ public class FinancialReconciliationWorker {
                 int updated = completeCheckFenced(type, c.id(), finalOutcome, workerId, claim.fencingToken());
                 if (updated == 0) {
                     return;
+                }
+                if (metrics != null) {
+                    try { metrics.recordReconciliationCheck(finalOutcome); } catch (Exception ignored) {}
                 }
                 if ("CONSISTENT".equals(finalOutcome)) {
                     jdbc.update("""

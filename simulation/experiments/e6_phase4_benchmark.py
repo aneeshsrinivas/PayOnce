@@ -45,11 +45,28 @@ def psql(sql):
     ).strip()
 
 
+def register_merchant_token():
+    email = f"e6-{uuid.uuid4().hex[:8]}@payonce.local"
+    res = http_json(
+        "POST",
+        f"{BASE_URL}/v1/auth/register",
+        {"email": email, "password": "E6Password123!", "fullName": "E6 User", "merchantName": "E6 Merchant"},
+    )
+    return res["accessToken"]
+
+
+AUTH_TOKEN = None
+
+
 def run_duplicate_order(drop_refund=False):
+    global AUTH_TOKEN
+    if AUTH_TOKEN is None:
+        AUTH_TOKEN = register_merchant_token()
+    auth_hdr = {"Authorization": f"Bearer {AUTH_TOKEN}"}
     t0 = time.time()
-    ord_res = http_json("POST", f"{BASE_URL}/v1/orders", {"stallId": "stall-e6", "amountPaise": 10000, "currency": "INR"}, {"Idempotency-Key": str(uuid.uuid4())})
+    ord_res = http_json("POST", f"{BASE_URL}/v1/orders", {"stallId": "stall-e6", "amountPaise": 10000, "currency": "INR"}, {"Idempotency-Key": str(uuid.uuid4()), **auth_hdr})
     oid = ord_res["orderId"]
-    http_json("POST", f"{BASE_URL}/v1/orders/{oid}/attempts", {"simulateMode": "SUCCESS"}, {"Idempotency-Key": str(uuid.uuid4())})
+    http_json("POST", f"{BASE_URL}/v1/orders/{oid}/attempts", {"simulateMode": "SUCCESS"}, {"Idempotency-Key": str(uuid.uuid4()), **auth_hdr})
     time.sleep(1.5)
 
     att2_id = str(uuid.uuid4())
@@ -81,9 +98,10 @@ def main():
     results.append(drop_res)
     for i in range(9):
         results.append(run_duplicate_order(drop_refund=False))
+    auth_hdr = {"Authorization": f"Bearer {AUTH_TOKEN}"}
     for i in range(10):
-        ord_res = http_json("POST", f"{BASE_URL}/v1/orders", {"stallId": "stall-e6", "amountPaise": 10000, "currency": "INR"}, {"Idempotency-Key": str(uuid.uuid4())})
-        http_json("POST", f"{BASE_URL}/v1/orders/{ord_res['orderId']}/attempts", {"simulateMode": "SUCCESS"}, {"Idempotency-Key": str(uuid.uuid4())})
+        ord_res = http_json("POST", f"{BASE_URL}/v1/orders", {"stallId": "stall-e6", "amountPaise": 10000, "currency": "INR"}, {"Idempotency-Key": str(uuid.uuid4()), **auth_hdr})
+        http_json("POST", f"{BASE_URL}/v1/orders/{ord_res['orderId']}/attempts", {"simulateMode": "SUCCESS"}, {"Idempotency-Key": str(uuid.uuid4()), **auth_hdr})
         results.append({"orderId": ord_res["orderId"], "drop": False, "latencySec": 0.0, "status": "NORMAL_PAID"})
 
     latencies = [r["latencySec"] for r in results if r["status"] == "SUCCEEDED"]

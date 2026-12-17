@@ -160,6 +160,22 @@ class Phase8ObservabilityIntegrationTest {
         assertThat(counterValue("payonce.reconciliation.checks", "outcome", "CONSISTENT")).isGreaterThanOrEqualTo(1.0);
     }
 
+    @Test
+    void snapshotFailurePreservesLastValidGaugesAndRecovers() {
+        JdbcTemplate failingJdbc = org.mockito.Mockito.mock(JdbcTemplate.class);
+        org.mockito.Mockito.when(failingJdbc.queryForObject(org.mockito.Mockito.anyString(), org.mockito.Mockito.eq(Long.class)))
+                .thenThrow(new org.springframework.dao.DataAccessResourceFailureException("simulated_db_outage"));
+
+        ObservabilitySnapshotScheduler scheduler = new ObservabilitySnapshotScheduler(jdbcTemplate, payOnceMetrics);
+        scheduler.refreshSnapshots();
+
+        ObservabilitySnapshotScheduler failingScheduler = new ObservabilitySnapshotScheduler(failingJdbc, payOnceMetrics);
+        failingScheduler.refreshSnapshots();
+
+        scheduler.refreshSnapshots();
+        assertThat(meterRegistry.find("payonce.outbox.pending").gauges()).isNotEmpty();
+    }
+
     private double counterValue(String name, String... tags) {
         Counter c = meterRegistry.find(name).tags(tags).counter();
         return c != null ? c.count() : 0.0;

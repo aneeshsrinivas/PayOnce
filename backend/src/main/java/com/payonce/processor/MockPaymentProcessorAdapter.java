@@ -2,6 +2,10 @@ package com.payonce.processor;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.payonce.observability.PayOnceMetrics;
+import io.micrometer.tracing.Span;
+import io.micrometer.tracing.Tracer;
+import io.micrometer.tracing.propagation.Propagator;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -13,6 +17,7 @@ import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -24,18 +29,36 @@ public class MockPaymentProcessorAdapter implements PaymentProcessor {
     private final Duration responseTimeout;
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper;
+    private final PayOnceMetrics metrics;
+    private final Tracer tracer;
+    private final Propagator propagator;
 
+    public MockPaymentProcessorAdapter(
+            String baseUrl,
+            long connectTimeoutMs,
+            long readTimeoutMs,
+            ObjectMapper objectMapper) {
+        this(baseUrl, connectTimeoutMs, readTimeoutMs, objectMapper, null, null, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
     public MockPaymentProcessorAdapter(
             @Value("${MOCK_PROCESSOR_URL:http://localhost:8090}") String baseUrl,
             @Value("${PROCESSOR_CONNECT_TIMEOUT_MS:2000}") long connectTimeoutMs,
             @Value("${PROCESSOR_READ_TIMEOUT_MS:2000}") long readTimeoutMs,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            org.springframework.beans.factory.ObjectProvider<PayOnceMetrics> metricsProvider,
+            org.springframework.beans.factory.ObjectProvider<Tracer> tracerProvider,
+            org.springframework.beans.factory.ObjectProvider<Propagator> propagatorProvider) {
         this.baseUrl = baseUrl;
         this.responseTimeout = Duration.ofMillis(readTimeoutMs);
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(connectTimeoutMs))
                 .build();
         this.objectMapper = objectMapper;
+        this.metrics = metricsProvider != null ? metricsProvider.getIfAvailable() : null;
+        this.tracer = tracerProvider != null ? tracerProvider.getIfAvailable() : null;
+        this.propagator = propagatorProvider != null ? propagatorProvider.getIfAvailable() : null;
     }
 
     @Override
@@ -49,13 +72,12 @@ public class MockPaymentProcessorAdapter implements PaymentProcessor {
                     "externalOperationId", externalOperationId != null ? externalOperationId : paymentId.toString(),
                     "simulateMode", simulateMode != null ? simulateMode : "SUCCESS"
             ));
-            HttpRequest req = HttpRequest.newBuilder()
+            HttpRequest.Builder rb = HttpRequest.newBuilder()
                     .uri(URI.create(baseUrl + "/payments"))
                     .timeout(responseTimeout)
                     .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body))
-                    .build();
-            return parseResponse(httpClient.send(req, HttpResponse.BodyHandlers.ofString()));
+                    .POST(HttpRequest.BodyPublishers.ofString(body));
+            return sendAndRecord("submit_payment", rb);
         } catch (Exception e) {
             log.warn("Transport/timeout submitting paymentId={} opId={}: {}", paymentId, externalOperationId, e.getMessage());
             return new ProcessorResponse(NormalizedStatus.UNKNOWN, "MOCK", null, null, 0, null, e.getClass().getSimpleName());
@@ -65,12 +87,11 @@ public class MockPaymentProcessorAdapter implements PaymentProcessor {
     @Override
     public ProcessorResponse retrievePaymentStatus(UUID paymentId) {
         try {
-            HttpRequest req = HttpRequest.newBuilder()
+            HttpRequest.Builder rb = HttpRequest.newBuilder()
                     .uri(URI.create(baseUrl + "/payments/" + paymentId))
                     .timeout(responseTimeout)
-                    .GET()
-                    .build();
-            return parseResponse(httpClient.send(req, HttpResponse.BodyHandlers.ofString()));
+                    .GET();
+            return sendAndRecord("retrieve_payment", rb);
         } catch (Exception e) {
             log.warn("Transport/timeout retrieving paymentId={}: {}", paymentId, e.getMessage());
             return new ProcessorResponse(NormalizedStatus.UNKNOWN, "MOCK", null, null, 0, null, e.getClass().getSimpleName());
@@ -93,13 +114,12 @@ public class MockPaymentProcessorAdapter implements PaymentProcessor {
                     "currency", "INR",
                     "simulateMode", simulateMode != null ? simulateMode : "SUCCESS"
             ));
-            HttpRequest req = HttpRequest.newBuilder()
+            HttpRequest.Builder rb = HttpRequest.newBuilder()
                     .uri(URI.create(baseUrl + "/refunds"))
                     .timeout(responseTimeout)
                     .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(body))
-                    .build();
-            return parseResponse(httpClient.send(req, HttpResponse.BodyHandlers.ofString()));
+                    .POST(HttpRequest.BodyPublishers.ofString(body));
+            return sendAndRecord("submit_refund", rb);
         } catch (Exception e) {
             return new ProcessorResponse(NormalizedStatus.UNKNOWN, "MOCK", null, null, 0, null, e.getClass().getSimpleName());
         }
@@ -108,12 +128,11 @@ public class MockPaymentProcessorAdapter implements PaymentProcessor {
     @Override
     public ProcessorResponse retrieveRefundStatus(UUID refundId) {
         try {
-            HttpRequest req = HttpRequest.newBuilder()
+            HttpRequest.Builder rb = HttpRequest.newBuilder()
                     .uri(URI.create(baseUrl + "/refunds/" + refundId))
                     .timeout(responseTimeout)
-                    .GET()
-                    .build();
-            return parseResponse(httpClient.send(req, HttpResponse.BodyHandlers.ofString()));
+                    .GET();
+            return sendAndRecord("retrieve_refund", rb);
         } catch (Exception e) {
             return new ProcessorResponse(NormalizedStatus.UNKNOWN, "MOCK", null, null, 0, null, e.getClass().getSimpleName());
         }
@@ -197,5 +216,45 @@ public class MockPaymentProcessorAdapter implements PaymentProcessor {
             case "PENDING" -> NormalizedStatus.PENDING;
             default -> NormalizedStatus.UNKNOWN;
         };
+    }
+
+    private void addTraceHeaders(HttpRequest.Builder builder) {
+        String correlationId = MDC.get("correlationId");
+        if (correlationId != null && !correlationId.isBlank()) {
+            builder.header("X-Correlation-ID", correlationId);
+        }
+        if (propagator != null && tracer != null && tracer.currentTraceContext().context() != null) {
+            propagator.inject(tracer.currentTraceContext().context(), builder, HttpRequest.Builder::header);
+        }
+    }
+
+    private ProcessorResponse sendAndRecord(String operation, HttpRequest.Builder rb) throws Exception {
+        long startNs = System.nanoTime();
+        Span clientSpan = tracer != null
+                ? tracer.spanBuilder().kind(Span.Kind.CLIENT).name("processor." + operation).start()
+                : null;
+        try (Tracer.SpanInScope ws = clientSpan != null ? tracer.withSpan(clientSpan) : null) {
+            addTraceHeaders(rb);
+            HttpRequest req = rb.build();
+            ProcessorResponse res = parseResponse(httpClient.send(req, HttpResponse.BodyHandlers.ofString()));
+            if (metrics != null) {
+                long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
+                try { metrics.recordProcessorRequest(operation, res.status().name(), durationMs); } catch (Exception ignored) {}
+            }
+            return res;
+        } catch (Exception e) {
+            if (clientSpan != null) {
+                clientSpan.error(e);
+            }
+            if (metrics != null) {
+                long durationMs = (System.nanoTime() - startNs) / 1_000_000L;
+                try { metrics.recordProcessorRequest(operation, "ERROR", durationMs); } catch (Exception ignored) {}
+            }
+            throw e;
+        } finally {
+            if (clientSpan != null) {
+                clientSpan.end();
+            }
+        }
     }
 }
