@@ -204,3 +204,11 @@ class MockProcessorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_server_span_context_manager_does_not_fail(self):
+        from telemetry import start_server_span
+        tid = "a" * 32
+        psid = "b" * 16
+        with start_server_span("POST", "/payments", {"traceparent": f"00-{tid}-{psid}-01"}):
+            pass
