@@ -1,0 +1,29 @@
+{
+  "title": "PayOnce — System & Payment Overview",
+  "uid": "payonce-overview",
+  "schemaVersion": 39,
+  "version": 1,
+  "panels": [
+    {
+      "id": 1,
+      "title": "HTTP Request Rate",
+      "type": "timeseries",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "targets": [{ "expr": "rate(http_server_requests_seconds_count[1m])", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "title": "Payment Attempts Initiated",
+      "type": "stat",
+      "gridPos": { "x": 12, "y": 0, "w": 6, "h": 8 },
+      "targets": [{ "expr": "sum(payonce_payments_attempts_initiated_total)", "refId": "A" }]
+    },
+    {
+      "id": 3,
+      "title": "Pending Outbox Tasks",
+      "type": "stat",
+      "gridPos": { "x": 18, "y": 0, "w": 6, "h": 8 },
+      "targets": [{ "expr": "payonce_outbox_pending", "refId": "A" }]
+    }
+  ]
+}

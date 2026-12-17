@@ -1,5 +1,6 @@
 package com.payonce.refunds;
 
+import com.payonce.observability.PayOnceMetrics;
 import com.payonce.processor.PaymentProcessor;
 import java.util.List;
 import java.util.Map;
@@ -21,12 +22,23 @@ public class RefundWorker {
     private final JdbcTemplate jdbcTemplate;
     private final PaymentProcessor processor;
     private final TransactionTemplate txTemplate;
+    private final PayOnceMetrics metrics;
     private final String workerId = "refund-worker-" + UUID.randomUUID().toString().substring(0, 8);
 
     public RefundWorker(JdbcTemplate jdbcTemplate, PaymentProcessor processor, PlatformTransactionManager txManager) {
+        this(jdbcTemplate, processor, txManager, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public RefundWorker(
+            JdbcTemplate jdbcTemplate,
+            PaymentProcessor processor,
+            PlatformTransactionManager txManager,
+            org.springframework.beans.factory.ObjectProvider<PayOnceMetrics> metricsProvider) {
         this.jdbcTemplate = jdbcTemplate;
         this.processor = processor;
         this.txTemplate = new TransactionTemplate(txManager);
+        this.metrics = metricsProvider != null ? metricsProvider.getIfAvailable() : null;
     }
 
     @Scheduled(fixedDelay = 1000)
@@ -334,7 +346,11 @@ public class RefundWorker {
                     """, targetStatus, processorRef, targetStatus, task.refundId());
             return true;
         });
-        return Boolean.TRUE.equals(completed);
+        boolean ok = Boolean.TRUE.equals(completed);
+        if (ok && metrics != null) {
+            try { metrics.recordRefundCompleted(targetStatus); } catch (Exception ignored) {}
+        }
+        return ok;
     }
 
     public int completeTaskFenced(UUID taskId, String ownerId, long fencingToken) {

@@ -1,5 +1,6 @@
 package com.payonce.attempts;
 
+import com.payonce.observability.PayOnceMetrics;
 import com.payonce.security.CheckoutTokenService;
 import com.payonce.security.MerchantContext;
 import java.util.Map;
@@ -20,16 +21,19 @@ public class PaymentAttemptController {
     private final JdbcTemplate jdbc;
     private final MerchantContext merchantContext;
     private final CheckoutTokenService checkoutTokenService;
+    private final PayOnceMetrics metrics;
 
     public PaymentAttemptController(
             PaymentAttemptService attemptService,
             JdbcTemplate jdbc,
             MerchantContext merchantContext,
-            CheckoutTokenService checkoutTokenService) {
+            CheckoutTokenService checkoutTokenService,
+            PayOnceMetrics metrics) {
         this.attemptService = attemptService;
         this.jdbc = jdbc;
         this.merchantContext = merchantContext;
         this.checkoutTokenService = checkoutTokenService;
+        this.metrics = metrics;
     }
 
     public record CreateAttemptRequest(String payerHash, String simulateMode) {}
@@ -59,6 +63,9 @@ public class PaymentAttemptController {
         String payerHash = req != null ? req.payerHash() : null;
         String simMode = req != null ? req.simulateMode() : null;
         var res = attemptService.initiateAttempt(orderId, idempotencyKey, payerHash, simMode);
+        if (res.type() == PaymentAttemptService.OutcomeType.CREATED) {
+            metrics.recordAttemptInitiated(simMode != null ? simMode : "SUCCESS");
+        }
 
         return switch (res.type()) {
             case CREATED, REPLAYED -> ResponseEntity.status(res.type() == PaymentAttemptService.OutcomeType.CREATED ? HttpStatus.ACCEPTED : HttpStatus.OK)

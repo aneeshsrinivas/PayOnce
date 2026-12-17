@@ -74,6 +74,28 @@ public class SecurityConfig {
             }
         };
 
+        OncePerRequestFilter prometheusAuthFilter = new OncePerRequestFilter() {
+            @Override
+            protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
+                    throws ServletException, IOException {
+                if ("/actuator/prometheus".equals(request.getRequestURI())) {
+                    String token = request.getHeader("X-Prometheus-Token");
+                    String expected = System.getProperty("PAYONCE_PROMETHEUS_TOKEN",
+                            System.getenv().getOrDefault("PAYONCE_PROMETHEUS_TOKEN", "dev-prometheus-scrape-token"));
+                    if (!expected.equals(token)) {
+                        response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
+                        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+                        response.getWriter().write("{\"error\":\"UNAUTHORIZED\",\"message\":\"Prometheus token required\"}");
+                        return;
+                    }
+                    var promAuth = new UsernamePasswordAuthenticationToken(
+                            "prometheus-scraper", null, List.of(new SimpleGrantedAuthority("ROLE_MONITORING")));
+                    SecurityContextHolder.getContext().setAuthentication(promAuth);
+                }
+                filterChain.doFilter(request, response);
+            }
+        };
+
         http
             .csrf(csrf -> csrf.disable())
             .cors(cors -> cors.configurationSource(corsConfigurationSource(allowedOrigins)))
@@ -85,6 +107,7 @@ public class SecurityConfig {
             )
             .authorizeHttpRequests(auth -> auth
                 .requestMatchers(HttpMethod.GET, "/v1/health", "/actuator/health").permitAll()
+                .requestMatchers(HttpMethod.GET, "/actuator/prometheus").hasAnyRole("MONITORING", "ADMIN")
                 .requestMatchers("/actuator/**").hasRole("ADMIN")
                 .requestMatchers("/v1/auth/register", "/v1/auth/login", "/v1/auth/refresh", "/v1/auth/logout").permitAll()
                 .requestMatchers(HttpMethod.POST, "/v1/contact").permitAll()
@@ -99,6 +122,7 @@ public class SecurityConfig {
             .oauth2ResourceServer(oauth2 -> oauth2
                 .jwt(jwt -> jwt.decoder(jwtService.getDecoder()).jwtAuthenticationConverter(jwtConverter))
             )
+            .addFilterBefore(prometheusAuthFilter, UsernamePasswordAuthenticationFilter.class)
             .addFilterBefore(apiKeyFilter, UsernamePasswordAuthenticationFilter.class)
             .addFilterAfter(rateLimitFilter, BearerTokenAuthenticationFilter.class)
             .exceptionHandling(ex -> ex

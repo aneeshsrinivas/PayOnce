@@ -1,0 +1,16 @@
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: 'payonce-backend'
+    metrics_path: '/actuator/prometheus'
+    params: {}
+    http_headers:
+      X-Prometheus-Token:
+        values: ['dev-prometheus-scrape-token-change-me']
+    static_configs:
+      - targets: ['host.docker.internal:8080']

@@ -1,5 +1,6 @@
 package com.payonce.refunds;
 
+import com.payonce.observability.PayOnceMetrics;
 import com.payonce.outbox.OutboxTaskEntity;
 import com.payonce.outbox.OutboxTaskRepository;
 import java.time.Instant;
@@ -17,10 +18,20 @@ public class RefundService {
 
     private final JdbcTemplate jdbcTemplate;
     private final OutboxTaskRepository outboxRepository;
+    private final PayOnceMetrics metrics;
 
     public RefundService(JdbcTemplate jdbcTemplate, OutboxTaskRepository outboxRepository) {
+        this(jdbcTemplate, outboxRepository, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public RefundService(
+            JdbcTemplate jdbcTemplate,
+            OutboxTaskRepository outboxRepository,
+            org.springframework.beans.factory.ObjectProvider<PayOnceMetrics> metricsProvider) {
         this.jdbcTemplate = jdbcTemplate;
         this.outboxRepository = outboxRepository;
+        this.metrics = metricsProvider != null ? metricsProvider.getIfAvailable() : null;
     }
 
     @Transactional
@@ -93,6 +104,9 @@ public class RefundService {
         }
 
         enqueueRefundTask(refundId, duplicateAttemptId, amountPaise);
+        if (metrics != null) {
+            try { metrics.recordRefundObligationCreated(); } catch (Exception ignored) {}
+        }
         return refundId;
     }
 

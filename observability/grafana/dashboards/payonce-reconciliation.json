@@ -1,0 +1,22 @@
+{
+  "title": "PayOnce — Financial Reconciliation",
+  "uid": "payonce-reconciliation",
+  "schemaVersion": 39,
+  "version": 1,
+  "panels": [
+    {
+      "id": 1,
+      "title": "Reconciliation Checks by Outcome",
+      "type": "timeseries",
+      "gridPos": { "x": 0, "y": 0, "w": 16, "h": 8 },
+      "targets": [{ "expr": "sum by (outcome) (payonce_reconciliation_checks_total)", "refId": "A" }]
+    },
+    {
+      "id": 2,
+      "title": "Open Reconciliation Findings",
+      "type": "stat",
+      "gridPos": { "x": 16, "y": 0, "w": 8, "h": 8 },
+      "targets": [{ "expr": "payonce_reconciliation_findings_open", "refId": "A" }]
+    }
+  ]
+}
