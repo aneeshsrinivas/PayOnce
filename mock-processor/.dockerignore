@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+*.db
+*.db-*
+*.bak*
+.git/
+.gitignore
+.env
+.env.*
+test_processor.py
+README.md

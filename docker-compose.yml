@@ -1,3 +1,5 @@
+name: payonce
+
 services:
   postgres:
     image: postgres:16-alpine
@@ -7,9 +9,11 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-payonce}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-payonce_dev_secret}
     ports:
-      - "${POSTGRES_PORT:-5432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+    networks:
+      - payonce
     deploy:
       resources:
         limits:
@@ -18,24 +22,8 @@ services:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-payonce} -d ${POSTGRES_DB:-payonce}"]
       interval: 5s
       timeout: 5s
-      retries: 5
-
-  mock-processor:
-    build: ./mock-processor
-    container_name: payonce-mock-processor
-    environment:
-      MOCK_PROCESSOR_PORT: 8090
-      MOCK_LEDGER_DB: /data/mock_ledger.db
-      OTEL_SERVICE_NAME: payonce-mock-processor
-      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-http://tempo:4318/v1/traces}
-    volumes:
-      - mockdata:/data
-    ports:
-      - "127.0.0.1:${MOCK_PROCESSOR_PORT:-8090}:8090"
-    deploy:
-      resources:
-        limits:
-          memory: 128M
+      retries: 12
+      start_period: 5s
 
   redis:
     image: redis:7.4-alpine
@@ -43,6 +31,8 @@ services:
     command: ["redis-server", "--appendonly", "no"]
     ports:
       - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    networks:
+      - payonce
     deploy:
       resources:
         limits:
@@ -51,20 +41,142 @@ services:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
-      retries: 5
+      retries: 10
+      start_period: 3s
+
+  mock-processor:
+    build:
+      context: ./mock-processor
+    container_name: payonce-mock-processor
+    environment:
+      MOCK_PROCESSOR_PORT: 8090
+      MOCK_LEDGER_DB: /data/mock_ledger.db
+      WEBHOOK_CALLBACK_URL: http://backend:8080/v1/webhooks/processor
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev_sandbox_webhook_secret_change_me}
+      INTERNAL_LEDGER_TOKEN: ${INTERNAL_LEDGER_TOKEN:-dev_internal_ledger_token_change_me}
+      OTEL_SERVICE_NAME: payonce-mock-processor
+      OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: ${OTEL_EXPORTER_OTLP_TRACES_ENDPOINT:-http://tempo:4318/v1/traces}
+    volumes:
+      - mockdata:/data
+    ports:
+      - "127.0.0.1:${MOCK_PROCESSOR_PORT:-8090}:8090"
+    networks:
+      - payonce
+    deploy:
+      resources:
+        limits:
+          memory: 128M
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8090/health', timeout=2)"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 5s
+
+  backend:
+    build:
+      context: ./backend
+      args:
+        VERSION: ${APP_VERSION:-0.1.0}
+        GIT_SHA: ${GIT_SHA:-unknown}
+    container_name: payonce-backend
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      mock-processor:
+        condition: service_healthy
+    environment:
+      BACKEND_PORT: 8080
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-payonce}
+      POSTGRES_USER: ${POSTGRES_USER:-payonce}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-payonce_dev_secret}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      MOCK_PROCESSOR_URL: http://mock-processor:8090
+      WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev_sandbox_webhook_secret_change_me}
+      INTERNAL_LEDGER_TOKEN: ${INTERNAL_LEDGER_TOKEN:-dev_internal_ledger_token_change_me}
+      PAYONCE_JWT_SECRET: ${PAYONCE_JWT_SECRET:-dev-only-jwt-secret-key-at-least-32-bytes-long-2026}
+      PAYONCE_JWT_ISSUER: ${PAYONCE_JWT_ISSUER:-payonce}
+      PAYONCE_JWT_AUDIENCE: ${PAYONCE_JWT_AUDIENCE:-payonce-api}
+      PAYONCE_ACCESS_TOKEN_TTL_SECONDS: ${PAYONCE_ACCESS_TOKEN_TTL_SECONDS:-900}
+      PAYONCE_REFRESH_TOKEN_TTL_SECONDS: ${PAYONCE_REFRESH_TOKEN_TTL_SECONDS:-604800}
+      PAYONCE_WEBHOOK_REQUIRE_EXPLICIT_SECRET: ${PAYONCE_WEBHOOK_REQUIRE_EXPLICIT_SECRET:-false}
+      PAYONCE_PROMETHEUS_TOKEN: ${PAYONCE_PROMETHEUS_TOKEN:-dev-prometheus-scrape-token-change-me}
+      PAYONCE_FINANCIAL_AUDIT_ENABLED: ${PAYONCE_FINANCIAL_AUDIT_ENABLED:-true}
+      PAYONCE_RATE_LIMIT_ENABLED: ${PAYONCE_RATE_LIMIT_ENABLED:-true}
+      PAYONCE_RL_LOGIN_PER_MIN: ${PAYONCE_RL_LOGIN_PER_MIN:-5}
+      PAYONCE_RL_REGISTER_PER_MIN: ${PAYONCE_RL_REGISTER_PER_MIN:-5}
+      PAYONCE_RL_REFRESH_PER_MIN: ${PAYONCE_RL_REFRESH_PER_MIN:-10}
+      PAYONCE_RL_CHECKOUT_PER_MIN: ${PAYONCE_RL_CHECKOUT_PER_MIN:-20}
+      PAYONCE_RL_MERCHANT_PER_MIN: ${PAYONCE_RL_MERCHANT_PER_MIN:-120}
+      PAYONCE_RL_ADMIN_PER_MIN: ${PAYONCE_RL_ADMIN_PER_MIN:-120}
+      PAYONCE_TRACING_SAMPLE_RATE: ${PAYONCE_TRACING_SAMPLE_RATE:-1.0}
+      PAYONCE_OTLP_ENDPOINT: ${PAYONCE_OTLP_ENDPOINT:-http://tempo:4318/v1/traces}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${PAYONCE_OTLP_ENDPOINT:-http://tempo:4318/v1/traces}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:5173}
+      # The frontend container has a fixed address so X-Forwarded-For is only trusted from it.
+      PAYONCE_TRUSTED_PROXIES: ${PAYONCE_TRUSTED_PROXIES:-127.0.0.1,::1,172.28.0.10}
+    ports:
+      - "127.0.0.1:${BACKEND_PORT:-8080}:8080"
+    networks:
+      - payonce
+    deploy:
+      resources:
+        limits:
+          memory: 768M
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1:8080/v1/health | grep -q '\"status\":\"UP\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 60
+      start_period: 45s
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-}
+        VERSION: ${APP_VERSION:-0.1.0}
+        GIT_SHA: ${GIT_SHA:-unknown}
+    container_name: payonce-frontend
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-5173}:80"
+    networks:
+      payonce:
+        ipv4_address: 172.28.0.10
+    deploy:
+      resources:
+        limits:
+          memory: 64M
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://127.0.0.1/healthz | grep -q ok"]
+      interval: 10s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
 
   prometheus:
     image: prom/prometheus:v2.55.1
     container_name: payonce-prometheus
     profiles: ["observability"]
+    depends_on:
+      backend:
+        condition: service_healthy
     volumes:
       - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./observability/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
       - promdata:/prometheus
     ports:
       - "127.0.0.1:9090:9090"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+    networks:
+      - payonce
 
   tempo:
     image: grafana/tempo:2.6.1
@@ -76,20 +188,36 @@ services:
     ports:
       - "127.0.0.1:3200:3200"
       - "127.0.0.1:4318:4318"
+    networks:
+      - payonce
 
   grafana:
     image: grafana/grafana:11.3.0
     container_name: payonce-grafana
     profiles: ["observability"]
+    depends_on:
+      - prometheus
+      - tempo
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-payonce_dev_grafana}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
     volumes:
       - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
       - grafanadata:/var/lib/grafana
     ports:
       - "127.0.0.1:3000:3000"
+    networks:
+      - payonce
+
+networks:
+  payonce:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.28.0.0/24
 
 volumes:
   pgdata:

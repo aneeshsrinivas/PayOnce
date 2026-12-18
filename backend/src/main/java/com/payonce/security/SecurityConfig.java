@@ -81,7 +81,7 @@ public class SecurityConfig {
                 if ("/actuator/prometheus".equals(request.getRequestURI())) {
                     String token = request.getHeader("X-Prometheus-Token");
                     String expected = System.getProperty("PAYONCE_PROMETHEUS_TOKEN",
-                            System.getenv().getOrDefault("PAYONCE_PROMETHEUS_TOKEN", "dev-prometheus-scrape-token"));
+                            System.getenv().getOrDefault("PAYONCE_PROMETHEUS_TOKEN", "dev-prometheus-scrape-token-change-me"));
                     if (!expected.equals(token)) {
                         response.setStatus(HttpServletResponse.SC_UNAUTHORIZED);
                         response.setContentType(MediaType.APPLICATION_JSON_VALUE);

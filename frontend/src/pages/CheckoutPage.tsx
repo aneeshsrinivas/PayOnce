@@ -197,7 +197,7 @@ export function CheckoutPage() {
     mounted.current = true;
     let cancelled = false;
     let timer: number;
-    let delay = 2000;
+    const pollIntervalMs = 2000;
     const scopeKey = storageKey;
 
     const tick = async () => {
@@ -238,8 +238,10 @@ export function CheckoutPage() {
         }
       });
       if (!cancelled) {
-        timer = window.setTimeout(tick, delay);
-        delay = Math.min(delay * 2, 30000);
+        // Keep polling briskly while the customer is on the checkout page so a
+        // completed payment (including async processor recovery) is reflected
+        // promptly instead of waiting behind an exponential backoff.
+        timer = window.setTimeout(tick, pollIntervalMs);
       }
     };
 

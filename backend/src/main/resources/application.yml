@@ -1,9 +1,12 @@
 server:
   port: ${BACKEND_PORT:8080}
+  shutdown: graceful
 
 spring:
   application:
     name: payonce-backend
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
   datasource:
     url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/payonce}
     username: ${POSTGRES_USER:payonce}
@@ -20,7 +23,8 @@ spring:
       host: ${REDIS_HOST:localhost}
       port: ${REDIS_PORT:6379}
       password: ${REDIS_PASSWORD:}
-      timeout: 500ms
+      timeout: 5s
+      connect-timeout: 5s
 
 payonce:
   security:
