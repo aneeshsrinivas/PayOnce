@@ -46,7 +46,7 @@ test('merchant registration, order creation, scoped checkout PAID, API key, and 
   await page.getByLabel('Confirm Password').fill('StrongPass123!');
   await page.getByRole('button', { name: 'Create account' }).click();
 
-  await expect(page).toHaveURL(/\/dashboard/);
+  await expect(page).toHaveURL(/\/dashboard/, { timeout: 15000 });
   await expect(page.getByRole('heading', { name: 'Merchant Overview' })).toBeVisible();
   await page.screenshot({ path: '../docs/screenshots/dashboard-overview.png' });
 

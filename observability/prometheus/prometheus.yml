@@ -10,7 +10,10 @@ scrape_configs:
     metrics_path: '/actuator/prometheus'
     params: {}
     http_headers:
+      # Development-only scrape token shared with the backend container. Override both
+      # values before enabling observability on a public deployment host.
       X-Prometheus-Token:
         values: ['dev-prometheus-scrape-token-change-me']
     static_configs:
-      - targets: ['host.docker.internal:8080']
+      # Containerized Docker Compose service name (not host.docker.internal).
+      - targets: ['backend:8080']

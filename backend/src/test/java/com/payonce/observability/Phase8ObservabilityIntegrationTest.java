@@ -24,6 +24,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 @SpringBootTest
 @AutoConfigureMockMvc
+@org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability
 @ActiveProfiles("test")
 class Phase8ObservabilityIntegrationTest {
 
@@ -44,6 +45,12 @@ class Phase8ObservabilityIntegrationTest {
 
     @Autowired
     private PlatformTransactionManager txManager;
+
+    @Autowired(required = false)
+    private io.micrometer.tracing.Tracer tracer;
+
+    @Autowired(required = false)
+    private io.micrometer.tracing.propagation.Propagator propagator;
 
     @Test
     void healthEndpointIsAccessibleAndPrometheusRequiresAuth() throws Exception {
@@ -174,6 +181,81 @@ class Phase8ObservabilityIntegrationTest {
 
         scheduler.refreshSnapshots();
         assertThat(meterRegistry.find("payonce.outbox.pending").gauges()).isNotEmpty();
+    }
+
+    @Test
+    void clientSpanIsCreatedAndInjectedAsTraceparentParent() throws Exception {
+        assertThat(tracer).as("Micrometer Tracer must be configured for CLIENT span propagation").isNotNull();
+        assertThat(propagator).as("Micrometer Propagator must be configured for W3C traceparent injection").isNotNull();
+        java.util.concurrent.atomic.AtomicReference<String> capturedTraceparent = new java.util.concurrent.atomic.AtomicReference<>();
+        com.sun.net.httpserver.HttpServer server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/payments", exchange -> {
+            capturedTraceparent.set(exchange.getRequestHeaders().getFirst("traceparent"));
+            byte[] body = "{\"paymentId\":\"p-1\",\"status\":\"ACCEPTED\",\"externalOperationId\":\"op-1\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            try (java.io.OutputStream os = exchange.getResponseBody()) {
+                os.write(body);
+            }
+        });
+        server.start();
+        try {
+            String baseUrl = "http://127.0.0.1:" + server.getAddress().getPort();
+            @SuppressWarnings("unchecked")
+            org.springframework.beans.factory.ObjectProvider<PayOnceMetrics> mp = org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class);
+            org.mockito.Mockito.when(mp.getIfAvailable()).thenReturn(payOnceMetrics);
+            @SuppressWarnings("unchecked")
+            org.springframework.beans.factory.ObjectProvider<io.micrometer.tracing.Tracer> tpProvider = org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class);
+            org.mockito.Mockito.when(tpProvider.getIfAvailable()).thenReturn(tracer);
+            @SuppressWarnings("unchecked")
+            org.springframework.beans.factory.ObjectProvider<io.micrometer.tracing.propagation.Propagator> pp = org.mockito.Mockito.mock(org.springframework.beans.factory.ObjectProvider.class);
+            org.mockito.Mockito.when(pp.getIfAvailable()).thenReturn(propagator);
+            com.payonce.processor.MockPaymentProcessorAdapter adapter = new com.payonce.processor.MockPaymentProcessorAdapter(
+                    baseUrl, 2000L, 2000L, new com.fasterxml.jackson.databind.ObjectMapper(), mp, tpProvider, pp);
+            io.micrometer.tracing.Span parent = tracer.nextSpan().name("test.parent").start();
+            try (io.micrometer.tracing.Tracer.SpanInScope ws = tracer.withSpan(parent)) {
+                adapter.submitPayment(UUID.randomUUID(), UUID.randomUUID(), 1000L, "op-1", "SUCCESS");
+            } finally {
+                parent.end();
+            }
+            String tp = capturedTraceparent.get();
+            assertThat(tp).isNotNull().matches("00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]");
+            String[] parts = tp.split("-");
+            assertThat(parts[1]).isEqualTo(parent.context().traceId());
+            assertThat(parts[2]).isNotEqualTo(parent.context().spanId());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void dropRecoveryReachesPaidAndIncrementsOutcomeCounterOnce() {
+        double paidBefore = counterValue("payonce.payments.outcomes", "outcome", "PAID");
+        UUID orderId = UUID.randomUUID();
+        UUID attemptId = UUID.randomUUID();
+
+        String opId = "op_drop_" + attemptId;
+        TransactionTemplate tx = new TransactionTemplate(txManager);
+        tx.executeWithoutResult(status -> {
+            jdbcTemplate.update(
+                    "INSERT INTO orders (id, stall_id, idempotency_key, request_hash, amount_paise, currency, status, expires_at) " +
+                            "VALUES (?, 'stall-drop', ?, 'hash-drop', 10000, 'INR', 'PENDING', NOW() + INTERVAL '15 minutes')",
+                    orderId, "idem-drop-" + orderId);
+            jdbcTemplate.update(
+                    "INSERT INTO payment_attempts (id, order_id, idempotency_key, amount_paise, status, external_operation_id, simulate_mode) " +
+                            "VALUES (?, ?, ?, 10000, 'UNKNOWN', ?, 'DROP')",
+                    attemptId, orderId, "att-drop-" + attemptId, opId);
+        });
+
+        tx.executeWithoutResult(status ->
+                transitionEngine.applyPaymentObservation(new PaymentObservation(
+                        "MOCK", orderId, attemptId, opId, "mock-drop-ref",
+                        PaymentProcessor.NormalizedStatus.SUCCEEDED, 10000L, "INR",
+                        PaymentObservation.ObservationSource.WEBHOOK, "poll-drop", Instant.now(), "corr-drop")));
+
+        String orderStatus = jdbcTemplate.queryForObject("SELECT status FROM orders WHERE id = ?", String.class, orderId);
+        assertThat(orderStatus).isEqualTo("PAID");
+        assertThat(counterValue("payonce.payments.outcomes", "outcome", "PAID")).isEqualTo(paidBefore + 1.0);
     }
 
     private double counterValue(String name, String... tags) {

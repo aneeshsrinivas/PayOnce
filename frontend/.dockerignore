@@ -1,0 +1,12 @@
+node_modules/
+dist/
+test-results/
+playwright-report/
+tests/
+.git/
+.gitignore
+.env
+.env.*
+*.log
+debug.log
+README.md

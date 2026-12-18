@@ -1,4 +1,12 @@
-const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:8080';
+// Host Vite development defaults to the local Spring Boot port. Containerized production
+// builds use an empty base so the browser talks to Nginx on the same origin.
+const configuredApiBase = import.meta.env.VITE_API_BASE_URL;
+const API_BASE =
+  configuredApiBase !== undefined && configuredApiBase !== ''
+    ? configuredApiBase
+    : import.meta.env.DEV
+      ? 'http://localhost:8080'
+      : '';
 
 export class ApiError extends Error {
   constructor(

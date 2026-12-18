@@ -1,38 +1,36 @@
-# PayOnce Reproducible Windows Startup Script
+# PayOnce reproducible Windows startup (fully containerized core stack).
 $ErrorActionPreference = "Stop"
+$root = Split-Path -Parent $MyInvocation.MyCommand.Path
+Push-Location $root
+try {
+    Write-Host "1. Building and starting PostgreSQL, Redis, mock processor, backend and frontend..."
+    & docker compose up -d --build
+    if ($LASTEXITCODE -ne 0) { throw "docker compose up failed with exit code $LASTEXITCODE" }
 
-Write-Host "1. Verifying Docker and starting PostgreSQL 16 + Mock Processor..."
-docker compose up -d --build
-docker exec payonce-postgres pg_isready -U payonce -d payonce
-
-Write-Host "2. Checking ports 8080 and 5173 for stale PayOnce processes..."
-foreach ($port in @(8080, 5173)) {
-    $conns = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
-    foreach ($c in $conns) {
-        $proc = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)"
-        if ($proc.CommandLine -match "PayOnceApplication|vite") {
-            Write-Host "   Stopping stale PayOnce process PID $($c.OwningProcess) on port $port"
-            Stop-Process -Id $c.OwningProcess -Force
-        } else {
-            throw "Port $port is occupied by non-PayOnce process PID $($c.OwningProcess): $($proc.Name)"
-        }
+    Write-Host "2. Waiting for the containerized stack to become healthy..."
+    $deadline = (Get-Date).AddMinutes(15)
+    $ready = $false
+    while ((Get-Date) -lt $deadline) {
+        try {
+            $backend = Invoke-RestMethod -Uri "http://localhost:8080/v1/health" -TimeoutSec 3
+            $frontend = Invoke-RestMethod -Uri "http://localhost:5173/v1/health" -TimeoutSec 3
+            $processor = Invoke-RestMethod -Uri "http://localhost:8090/health" -TimeoutSec 3
+            if ($backend.status -eq "UP" -and $frontend.status -eq "UP" -and $processor.status -eq "UP") {
+                $ready = $true
+                break
+            }
+        } catch {}
+        Start-Sleep -Seconds 3
     }
+    if (-not $ready) {
+        & docker compose ps
+        throw "PayOnce did not become healthy within 15 minutes. Inspect: docker compose logs --tail=100"
+    }
+
+    Write-Host "3. PayOnce is ready at http://localhost:5173"
+    Write-Host "   Backend API: http://localhost:8080/v1/health"
+    Write-Host "   Mock processor: http://localhost:8090/health"
+    Write-Host "   Optional observability: docker compose --profile observability up -d"
+} finally {
+    Pop-Location
 }
-
-Write-Host "3. Starting Spring Boot Backend (port 8080)..."
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd backend; .\mvnw.cmd spring-boot:run"
-
-Write-Host "4. Waiting for Backend /v1/health..."
-$ready = $false
-for ($i = 0; $i -lt 30; $i++) {
-    try {
-        $h = Invoke-RestMethod -Uri "http://localhost:8080/v1/health" -TimeoutSec 2
-        if ($h.status -eq "UP") { $ready = $true; break }
-    } catch {}
-    Start-Sleep -Seconds 2
-}
-if (-not $ready) { throw "Backend failed to become ready on port 8080" }
-
-Write-Host "5. Starting React Vite Frontend (port 5173)..."
-Start-Process powershell -ArgumentList "-NoExit", "-Command", "cd frontend; npm run dev"
-Write-Host "PayOnce is ready at http://localhost:5173"
