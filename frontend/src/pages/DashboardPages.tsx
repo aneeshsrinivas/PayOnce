@@ -47,6 +47,7 @@ export function DashboardShell({ title, children }: { title: string; children: R
     ['/dashboard/refunds', 'Refunds'],
     ['/dashboard/reconciliation', 'Reconciliation'],
     ['/dashboard/risk', 'Risk Intelligence'],
+    ['/dashboard/reliability-lab', 'Reliability Lab'],
     ['/dashboard/developers', 'Developers'],
     ['/dashboard/settings', 'Settings'],
   ];
