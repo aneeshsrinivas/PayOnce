@@ -1,0 +1,37 @@
+{
+  "modelVersion": "risk-model-v2",
+  "algorithm": "logistic_regression",
+  "featureSchemaVersion": "risk-features-v1",
+  "featureOrder": [
+    "amount_paise",
+    "recent_attempt_count_5m",
+    "recent_failed_attempt_count_1h",
+    "recent_failure_ratio",
+    "amount_to_average_ratio",
+    "seconds_since_previous_attempt",
+    "history_available"
+  ],
+  "threshold": 0.375,
+  "trainingSeed": 42,
+  "pythonVersion": "3.12.16",
+  "sklearnVersion": "1.6.1",
+  "numpyVersion": "2.2.1",
+  "joblibVersion": "1.4.2",
+  "artifactSha256": "abbd0fc15b22cf844fd7bfe82a6a52527318ecc7da9c2b9e83145e23a6f4d2a6",
+  "artifactBytes": 1889,
+  "syntheticDatasetNotice": "Trained on synthetic data only; advisory risk scoring, not real-world fraud detection.",
+  "testEvaluation": {
+    "threshold": 0.375,
+    "precision": 0.9657,
+    "recall": 1.0,
+    "f1": 0.9825,
+    "prAuc": 1.0,
+    "rocAuc": 1.0,
+    "confusionMatrix": {
+      "tn": 3546,
+      "fp": 7,
+      "fn": 0,
+      "tp": 197
+    }
+  }
+}

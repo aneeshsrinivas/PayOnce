@@ -95,6 +95,23 @@ public class PayOnceMetrics {
         openFindingsGauge.set(count);
     }
 
+    public void recordRiskAssessment(String status, String riskBand, String mode, long durationMs) {
+        String safeStatus = Set.of("COMPLETED", "UNAVAILABLE").contains(status) ? status : "OTHER";
+        String safeBand = Set.of("LOW", "MEDIUM", "HIGH", "UNAVAILABLE").contains(riskBand) ? riskBand : "OTHER";
+        String safeMode = Set.of("ML_WITH_RULES", "RULE_ONLY", "ADVISORY_UNAVAILABLE").contains(mode) ? mode : "OTHER";
+        Counter.builder("payonce.risk.assessments")
+                .tag("status", safeStatus)
+                .tag("risk_band", safeBand)
+                .tag("mode", safeMode)
+                .register(registry)
+                .increment();
+        Timer.builder("payonce.risk.inference.latency")
+                .tag("status", safeStatus)
+                .publishPercentileHistogram()
+                .register(registry)
+                .record(java.time.Duration.ofMillis(Math.max(0L, durationMs)));
+    }
+
     private String allow(String v, Set<String> allowed) {
         if (v == null || v.isBlank()) return "OTHER";
         String upper = v.trim();

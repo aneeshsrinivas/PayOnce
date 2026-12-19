@@ -22,18 +22,21 @@ public class PaymentAttemptController {
     private final MerchantContext merchantContext;
     private final CheckoutTokenService checkoutTokenService;
     private final PayOnceMetrics metrics;
+    private final com.payonce.risk.RiskAssessmentService riskAssessmentService;
 
     public PaymentAttemptController(
             PaymentAttemptService attemptService,
             JdbcTemplate jdbc,
             MerchantContext merchantContext,
             CheckoutTokenService checkoutTokenService,
-            PayOnceMetrics metrics) {
+            PayOnceMetrics metrics,
+            org.springframework.beans.factory.ObjectProvider<com.payonce.risk.RiskAssessmentService> riskProvider) {
         this.attemptService = attemptService;
         this.jdbc = jdbc;
         this.merchantContext = merchantContext;
         this.checkoutTokenService = checkoutTokenService;
         this.metrics = metrics;
+        this.riskAssessmentService = riskProvider != null ? riskProvider.getIfAvailable() : null;
     }
 
     public record CreateAttemptRequest(String payerHash, String simulateMode) {}
@@ -65,6 +68,12 @@ public class PaymentAttemptController {
         var res = attemptService.initiateAttempt(orderId, idempotencyKey, payerHash, simMode);
         if (res.type() == PaymentAttemptService.OutcomeType.CREATED) {
             metrics.recordAttemptInitiated(simMode != null ? simMode : "SUCCESS");
+            if (riskAssessmentService != null) {
+                riskAssessmentService.assessAdvisoryForOrder(
+                        res.attempt().getOrderId(),
+                        res.attempt().getId(),
+                        res.attempt().getAmountPaise());
+            }
         }
 
         return switch (res.type()) {

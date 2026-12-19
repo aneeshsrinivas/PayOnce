@@ -7,7 +7,7 @@ import { useAuth } from '../features/auth/AuthContext';
 import { apiRequest, ApiError, formatPaise } from '../lib/api/client';
 import { useToast } from '../components/feedback/ToastProvider';
 
-function DashboardShell({ title, children }: { title: string; children: React.ReactNode }) {
+export function DashboardShell({ title, children }: { title: string; children: React.ReactNode }) {
   const { user, logout } = useAuth();
   const loc = useLocation();
   const nav = useNavigate();
@@ -46,6 +46,7 @@ function DashboardShell({ title, children }: { title: string; children: React.Re
     ['/dashboard/transactions', 'Transactions'],
     ['/dashboard/refunds', 'Refunds'],
     ['/dashboard/reconciliation', 'Reconciliation'],
+    ['/dashboard/risk', 'Risk Intelligence'],
     ['/dashboard/developers', 'Developers'],
     ['/dashboard/settings', 'Settings'],
   ];

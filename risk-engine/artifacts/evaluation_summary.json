@@ -1,0 +1,84 @@
+{
+  "splits": {
+    "train": 17500,
+    "validation": 3750,
+    "test": 3750
+  },
+  "selectedModel": "logistic_regression",
+  "ruleBaselineTest": {
+    "threshold": 0.6,
+    "precision": 0.9944,
+    "recall": 0.9086,
+    "f1": 0.9496,
+    "prAuc": 0.9687,
+    "rocAuc": 0.9979,
+    "confusionMatrix": {
+      "tn": 3552,
+      "fp": 1,
+      "fn": 18,
+      "tp": 179
+    }
+  },
+  "logisticRegression": {
+    "trainSeconds": 0.128,
+    "validation": {
+      "threshold": 0.375,
+      "precision": 0.9953,
+      "recall": 0.9953,
+      "f1": 0.9953,
+      "prAuc": 0.9999,
+      "rocAuc": 1.0,
+      "confusionMatrix": {
+        "tn": 3538,
+        "fp": 1,
+        "fn": 1,
+        "tp": 210
+      }
+    },
+    "test": {
+      "threshold": 0.375,
+      "precision": 0.9657,
+      "recall": 1.0,
+      "f1": 0.9825,
+      "prAuc": 1.0,
+      "rocAuc": 1.0,
+      "confusionMatrix": {
+        "tn": 3546,
+        "fp": 7,
+        "fn": 0,
+        "tp": 197
+      }
+    }
+  },
+  "randomForest": {
+    "trainSeconds": 0.773,
+    "validation": {
+      "threshold": 0.425,
+      "precision": 0.9953,
+      "recall": 1.0,
+      "f1": 0.9976,
+      "prAuc": 1.0,
+      "rocAuc": 1.0,
+      "confusionMatrix": {
+        "tn": 3538,
+        "fp": 1,
+        "fn": 0,
+        "tp": 211
+      }
+    },
+    "test": {
+      "threshold": 0.425,
+      "precision": 0.9949,
+      "recall": 1.0,
+      "f1": 0.9975,
+      "prAuc": 0.9999,
+      "rocAuc": 1.0,
+      "confusionMatrix": {
+        "tn": 3552,
+        "fp": 1,
+        "fn": 0,
+        "tp": 197
+      }
+    }
+  }
+}
