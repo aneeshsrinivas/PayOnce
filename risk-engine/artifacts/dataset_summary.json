@@ -1,0 +1,19 @@
+{
+  "seed": 42,
+  "totalObservations": 25000,
+  "legitimateObservations": 23628,
+  "suspiciousObservations": 1372,
+  "suspiciousRate": 0.0549,
+  "archetypeCounts": {
+    "legitimate_normal": 16517,
+    "legitimate_new_mercha": 1894,
+    "legitimate_burst_legi": 1881,
+    "legitimate_high_value": 1866,
+    "legitimate_tech_failu": 1470,
+    "suspicious_repeated_f": 311,
+    "suspicious_velocity": 301,
+    "suspicious_combined": 300,
+    "suspicious_amount_ano": 267,
+    "suspicious_abrupt_cha": 193
+  }
+}

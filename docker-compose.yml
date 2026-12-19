@@ -73,6 +73,19 @@ services:
       retries: 12
       start_period: 5s
 
+  risk-engine:
+    build:
+      context: ./risk-engine
+    container_name: payonce-risk-engine
+    restart: unless-stopped
+    networks:
+      - payonce
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8095/health', timeout=2)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
   backend:
     build:
       context: ./backend
@@ -96,6 +109,7 @@ services:
       REDIS_PORT: 6379
       REDIS_PASSWORD: ${REDIS_PASSWORD:-}
       MOCK_PROCESSOR_URL: http://mock-processor:8090
+      RISK_SERVICE_URL: http://risk-engine:8095
       WEBHOOK_SECRET: ${WEBHOOK_SECRET:-dev_sandbox_webhook_secret_change_me}
       INTERNAL_LEDGER_TOKEN: ${INTERNAL_LEDGER_TOKEN:-dev_internal_ledger_token_change_me}
       PAYONCE_JWT_SECRET: ${PAYONCE_JWT_SECRET:-dev-only-jwt-secret-key-at-least-32-bytes-long-2026}
@@ -167,8 +181,7 @@ services:
     container_name: payonce-prometheus
     profiles: ["observability"]
     depends_on:
-      backend:
-        condition: service_healthy
+      - backend
     volumes:
       - ./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./observability/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
