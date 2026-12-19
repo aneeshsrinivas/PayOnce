@@ -19,6 +19,7 @@ import { CheckoutPage } from './pages/CheckoutPage';
 
 const DashboardOverviewPage = lazy(() => import('./pages/DashboardPages').then((m) => ({ default: m.DashboardOverviewPage })));
 const RiskIntelligencePage = lazy(() => import('./pages/RiskIntelligencePage').then((m) => ({ default: m.RiskIntelligencePage })));
+const ReliabilityLabPage = lazy(() => import('./pages/ReliabilityLabPage').then((m) => ({ default: m.ReliabilityLabPage })));
 const OrdersPage = lazy(() => import('./pages/DashboardPages').then((m) => ({ default: m.OrdersPage })));
 const TransactionsPage = lazy(() => import('./pages/DashboardPages').then((m) => ({ default: m.TransactionsPage })));
 const RefundsPage = lazy(() => import('./pages/DashboardPages').then((m) => ({ default: m.RefundsPage })));
@@ -54,6 +55,7 @@ export function App() {
               <Route path="/dashboard/refunds" element={<RefundsPage />} />
               <Route path="/dashboard/reconciliation" element={<ReconciliationPage />} />
               <Route path="/dashboard/risk" element={<RiskIntelligencePage />} />
+              <Route path="/dashboard/reliability-lab" element={<ReliabilityLabPage />} />
               <Route path="/dashboard/developers" element={<DeveloperSettingsPage />} />
               <Route path="/dashboard/settings" element={<SettingsPage />} />
               <Route path="/admin" element={<AdminPage />} />

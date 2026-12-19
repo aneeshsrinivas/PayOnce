@@ -22,6 +22,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 @Component
+@org.springframework.context.annotation.Primary
 public class MockPaymentProcessorAdapter implements PaymentProcessor {
 
     private static final Logger log = LoggerFactory.getLogger(MockPaymentProcessorAdapter.class);
